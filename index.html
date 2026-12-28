@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Fluted Glass • vgpu + DialKit Playground</title>
+  </head>
+  <body>
+    <main class="stage">
+      <div id="stage-frame" class="stage-frame">
+        <canvas id="glass-canvas" aria-label="Interactive fluted glass canvas"></canvas>
+      </div>
+    </main>
+
+    <div class="hud" data-dialkit-ignore>
+      <div class="hud-group">
+        <button id="upload-btn" class="hud-btn hud-btn-primary" type="button">Upload Photo</button>
+      </div>
+      <div class="hud-group" role="group" aria-label="Glass interaction mode">
+        <button class="hud-btn" type="button" data-mode="pane">Pane</button>
+        <button class="hud-btn" type="button" data-mode="split-h">Split H</button>
+        <button class="hud-btn" type="button" data-mode="split-v">Split V</button>
+        <button class="hud-btn" type="button" data-mode="full">Full</button>
+      </div>
+      <span class="hud-hint">Drag glass · Drag edges to resize · Drop or paste any photo</span>
+    </div>
+
+    <input id="photo-input" type="file" accept="image/*" hidden />
+
+    <div id="drop-overlay" class="drop-overlay" data-dialkit-ignore>
+      <div class="drop-card">
+        <strong>Drop a photo to refract</strong>
+        <span>PNG, JPEG, WebP, or AVIF — processed locally on your GPU</span>
+      </div>
+    </div>
+
+    <div id="webgpu-fallback" class="fallback" hidden data-dialkit-ignore>
+      <div class="fallback-card">
+        <h1>WebGPU Required</h1>
+        <p id="fallback-message">This playground uses WebGPU via Vercel vgpu. Open it in Chrome, Edge, or Safari with WebGPU enabled.</p>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

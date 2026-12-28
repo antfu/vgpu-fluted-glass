@@ -1,0 +1,36 @@
+{
+  "name": "vgpu-fluted-glass",
+  "type": "module",
+  "version": "0.0.1",
+  "private": true,
+  "packageManager": "pnpm@12.31.0",
+  "description": "Interactive draggable fluted glass photo shader playground built with Vercel vgpu and DialKit",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "lint": "eslint --cache",
+    "typecheck": "tsc --noEmit",
+    "knip": "knip",
+    "shader:check": "vgpu check src/shaders/fluted-glass.wgsl --require-validation",
+    "test": "vitest",
+    "ci": "pnpm run lint && pnpm run typecheck && pnpm run knip && pnpm run shader:check && pnpm run build && pnpm run test --run"
+  },
+  "dependencies": {
+    "dialkit": "catalog:prod",
+    "vgpu": "catalog:prod"
+  },
+  "devDependencies": {
+    "@antfu/eslint-config": "catalog:dev",
+    "@types/node": "catalog:types",
+    "@vgpu/wgsl": "catalog:dev",
+    "@webgpu/types": "catalog:types",
+    "eslint": "catalog:dev",
+    "eslint-plugin-slop": "catalog:dev",
+    "eslint-plugin-sonarjs": "catalog:dev",
+    "knip": "catalog:dev",
+    "typescript": "catalog:dev",
+    "vite": "catalog:dev",
+    "vitest": "catalog:testing"
+  }
+}
