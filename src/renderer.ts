@@ -1,16 +1,26 @@
 // @env browser
 import type { Effect, FrameLoopHandle, Gpu, Surface, Texture } from 'vgpu'
-import type { GlassControlValues, GlassUniformParams, InteractionState, Vec2 } from './types'
+import type {
+  GlassControlValues,
+  GlassSource,
+  GlassSourceDrawable,
+  GlassUniformParams,
+  InteractionState,
+  Vec2,
+} from './types'
 import { effect, frame, frameLoop, init, sampler, surface, target, texture } from 'vgpu'
 import { degToRad, parseCssColorToRgb } from './color'
 import { FLUTE_PROFILE_INDEX, GLASS_MODE_INDEX } from './constants'
+import { drawOverlayToExportCanvas } from './overlay'
 import { stepInteractionPhysics } from './physics'
 import flutedGlassShader from './shaders/fluted-glass.wgsl'
+import { createImageSourceFromBlob, createImageSourceFromUrl } from './sources'
 
 export interface FlutedGlassRenderer {
+  setSource: (source: GlassSource) => Vec2
   setPhotoFromUrl: (url: string) => Promise<Vec2>
   setPhotoFromBlob: (blob: Blob) => Promise<Vec2>
-  getPhotoSize: () => Vec2
+  getSourceSize: () => Vec2
   exportPng: () => Promise<Blob>
   dispose: () => void
 }
@@ -19,9 +29,12 @@ function buildUniforms(
   controls: GlassControlValues,
   interaction: InteractionState,
   photoSize: Vec2,
+  canvasSize: Vec2,
+  transparentBg: boolean,
 ): GlassUniformParams {
   return {
     photoSize,
+    canvasSize,
     paneCenter: [interaction.paneCenter[0], interaction.paneCenter[1]],
     paneHalfSize: [interaction.paneHalfSize[0], interaction.paneHalfSize[1]],
     dragVelocity: [interaction.velocity[0], interaction.velocity[1]],
@@ -33,7 +46,7 @@ function buildUniforms(
     cornerRadius: controls.glassPane.cornerRadius,
     bevelWidth: controls.glassPane.bevel,
     shadowStrength: controls.glassPane.shadow,
-    fluteCount: controls.flutes.count,
+    fluteWidth: controls.flutes.width,
     fluteAngle: degToRad(controls.flutes.angle),
     fluteProfile: FLUTE_PROFILE_INDEX[controls.flutes.profile],
     refraction: controls.flutes.refraction,
@@ -48,39 +61,41 @@ function buildUniforms(
     phaseOffset: interaction.phaseOffset,
     verticalShift: controls.flutes.verticalShift,
     glassBrightness: controls.lighting.brightness,
+    transparentBg: transparentBg ? 1 : 0,
   }
 }
 
-async function decodeUrlToBitmap(url: string): Promise<ImageBitmap> {
-  const response = await fetch(url)
-  if (!response.ok)
-    throw new Error(`Failed to load image (${response.status})`)
-  const blob = await response.blob()
-  return createImageBitmap(blob)
+function getDrawableSize(drawable: GlassSourceDrawable): Vec2 {
+  if (drawable instanceof HTMLVideoElement)
+    return [drawable.videoWidth, drawable.videoHeight]
+  if (drawable instanceof HTMLImageElement)
+    return [drawable.naturalWidth || drawable.width, drawable.naturalHeight || drawable.height]
+  return [drawable.width, drawable.height]
 }
 
-function uploadBitmapTexture(gpu: Gpu, bitmap: ImageBitmap): Texture {
-  const size: readonly [number, number] = [bitmap.width, bitmap.height]
-  const imgTex = texture(gpu, {
+function allocateSampledTexture(gpu: Gpu, size: Vec2, label: string): Texture {
+  return texture(gpu, {
     kind: '2d',
     size,
     format: 'rgba8unorm',
     usage: ['copy_dst', 'render_attachment', 'texture_binding'],
-    label: 'photo-texture',
+    label,
   })
-  gpu.gpu.queue.copyExternalImageToTexture({ source: bitmap }, { texture: imgTex.gpu }, size)
-  return imgTex
 }
 
 export async function createFlutedGlassRenderer(
   canvas: HTMLCanvasElement,
   getControls: () => GlassControlValues,
   interaction: InteractionState,
-  onPhotoResize?: (size: Vec2) => void,
+  options?: {
+    onSourceResize?: (size: Vec2) => void
+    onAfterFrame?: (controls: GlassControlValues, interaction: InteractionState) => void
+  },
 ): Promise<FlutedGlassRenderer> {
   const gpu: Gpu = await init()
   const canvasSurface: Surface = surface(gpu, canvas, {
     dpr: [1, 2],
+    alphaMode: 'premultiplied',
   })
   const linearSampler = sampler(gpu, {
     magFilter: 'linear',
@@ -89,98 +104,150 @@ export async function createFlutedGlassRenderer(
     addressModeV: 'clamp-to-edge',
   })
 
-  // Start with a 2x2 placeholder texture until the first photo loads.
-  let currentTexture: Texture = texture(gpu, {
-    kind: '2d',
-    size: [2, 2],
-    format: 'rgba8unorm',
-    usage: ['copy_dst', 'render_attachment', 'texture_binding'],
-    label: 'placeholder-photo',
-  })
+  let currentTexture: Texture = allocateSampledTexture(gpu, [2, 2], 'placeholder-source')
+  let textureSize: Vec2 = [2, 2]
   gpu.gpu.queue.writeTexture(
     { texture: currentTexture.gpu },
     new Uint8Array([
+      20,
+      20,
       24,
-      24,
-      28,
       255,
+      20,
+      20,
       24,
-      24,
-      28,
       255,
+      20,
+      20,
       24,
-      24,
-      28,
       255,
+      20,
+      20,
       24,
-      24,
-      28,
       255,
     ]),
     { bytesPerRow: 8 },
     [2, 2],
   )
 
-  let photoSize: Vec2 = [1080, 1350]
-  let lastFrameMs = performance.now()
+  let activeSource: GlassSource | null = null
+  let sourceSize: Vec2 = [1080, 1350]
+  const startMs = performance.now()
+  let lastFrameMs = startMs
   let disposed = false
 
+  function getCanvasCssSize(): Vec2 {
+    const rect = canvas.getBoundingClientRect()
+    return [
+      Math.max(1, rect.width || sourceSize[0]),
+      Math.max(1, rect.height || sourceSize[1]),
+    ]
+  }
+
+  const initialControls = getControls()
   const glassEffect: Effect = effect(gpu, flutedGlassShader, {
     label: 'fluted-glass',
     set: {
       photoTex: currentTexture,
       photoSampler: linearSampler,
-      params: buildUniforms(getControls(), interaction, photoSize),
+      params: buildUniforms(
+        initialControls,
+        interaction,
+        sourceSize,
+        getCanvasCssSize(),
+        initialControls.source === 'dom' || initialControls.source === 'webpage',
+      ),
     },
   })
+
+  function uploadDrawable(drawable: GlassSourceDrawable, label: string): void {
+    const [w, h] = getDrawableSize(drawable)
+    if (w <= 0 || h <= 0)
+      return
+
+    if (w !== textureSize[0] || h !== textureSize[1]) {
+      const nextTex = allocateSampledTexture(gpu, [w, h], `source-${label}`)
+      gpu.gpu.queue.copyExternalImageToTexture({ source: drawable }, { texture: nextTex.gpu }, [w, h])
+
+      textureSize = [w, h]
+      sourceSize = [w, h]
+      // Bind replacement before destroying old texture so vgpu resource tracking stays valid.
+      glassEffect.set({ photoTex: nextTex })
+      const prevTex = currentTexture
+      currentTexture = nextTex
+      prevTex.destroy()
+      options?.onSourceResize?.([...sourceSize])
+    }
+    else {
+      gpu.gpu.queue.copyExternalImageToTexture({ source: drawable }, { texture: currentTexture.gpu }, [w, h])
+    }
+  }
 
   const loop: FrameLoopHandle = frameLoop(gpu, (f) => {
     const now = performance.now()
     const dt = (now - lastFrameMs) / 1000
     lastFrameMs = now
 
+    if (activeSource) {
+      const drawable = activeSource.getFrame((now - startMs) / 1000)
+      if (drawable)
+        uploadDrawable(drawable, activeSource.label)
+    }
+
     const controls = getControls()
+    const transparentBg = controls.source === 'dom' || controls.source === 'webpage'
     stepInteractionPhysics(interaction, dt, controls.glassPane.physics)
     glassEffect.set({
-      params: buildUniforms(controls, interaction, photoSize),
+      params: buildUniforms(controls, interaction, sourceSize, getCanvasCssSize(), transparentBg),
     })
-    f.pass(canvasSurface, glassEffect)
+    f.pass(
+      {
+        target: canvasSurface,
+        clear: transparentBg
+          ? [0, 0, 0, 0]
+          : [0.05, 0.05, 0.06, 1],
+      },
+      pass => pass.draw(glassEffect),
+    )
+    options?.onAfterFrame?.(controls, interaction)
   })
 
-  function swapPhotoBitmap(bitmap: ImageBitmap): Vec2 {
+  function setSource(nextSource: GlassSource): Vec2 {
     if (disposed) {
-      bitmap.close()
-      return photoSize
+      nextSource.dispose?.()
+      return [...sourceSize]
     }
-    const nextTex = uploadBitmapTexture(gpu, bitmap)
-    const nextSize: Vec2 = [bitmap.width, bitmap.height]
-    bitmap.close()
 
-    photoSize = nextSize
-    // Bind the new texture before destroying the previous one to keep vgpu resource tracking valid.
-    glassEffect.set({
-      photoTex: nextTex,
-      params: buildUniforms(getControls(), interaction, photoSize),
-    })
-    const prevTex = currentTexture
-    currentTexture = nextTex
-    prevTex.destroy()
-    onPhotoResize?.(photoSize)
-    return photoSize
+    const prevSource = activeSource
+    activeSource = nextSource
+    prevSource?.dispose?.()
+
+    const initialDrawable = nextSource.getFrame((performance.now() - startMs) / 1000)
+    if (initialDrawable) {
+      uploadDrawable(initialDrawable, nextSource.label)
+    }
+    else {
+      const nextSize = nextSource.getSize()
+      if (nextSize[0] > 0 && nextSize[1] > 0) {
+        sourceSize = [...nextSize]
+        options?.onSourceResize?.([...sourceSize])
+      }
+    }
+    return [...sourceSize]
   }
 
   async function setPhotoFromUrl(url: string): Promise<Vec2> {
-    const bitmap = await decodeUrlToBitmap(url)
-    return swapPhotoBitmap(bitmap)
+    const source = await createImageSourceFromUrl(url)
+    return setSource(source)
   }
 
   async function setPhotoFromBlob(blob: Blob): Promise<Vec2> {
-    const bitmap = await createImageBitmap(blob)
-    return swapPhotoBitmap(bitmap)
+    const source = await createImageSourceFromBlob(blob)
+    return setSource(source)
   }
 
   async function exportPng(): Promise<Blob> {
-    const [w, h] = photoSize
+    const [w, h] = sourceSize
     const exportTarget = target(gpu, {
       size: [w, h],
       format: 'rgba8unorm',
@@ -188,8 +255,12 @@ export async function createFlutedGlassRenderer(
     })
 
     try {
+      const controls = getControls()
+      const displaySize = getCanvasCssSize()
+      // Render opaque background into export target using the exact displayed CSS size
+      // so exported PNGs match the on-screen physical flute pitch, refraction, and bevel 1:1.
       glassEffect.set({
-        params: buildUniforms(getControls(), interaction, photoSize),
+        params: buildUniforms(controls, interaction, sourceSize, displaySize, false),
       })
       frame(gpu, f => f.pass(exportTarget, glassEffect))
       const rgba = await exportTarget.color.read({ mipLevel: 0, region: 'all' })
@@ -202,6 +273,17 @@ export async function createFlutedGlassRenderer(
         throw new Error('Could not create 2D canvas for PNG export')
       const imageData = new ImageData(new Uint8ClampedArray(rgba), w, h)
       ctx.putImageData(imageData, 0, 0)
+
+      drawOverlayToExportCanvas(
+        ctx,
+        w,
+        h,
+        controls.overlay,
+        controls.mode,
+        interaction,
+        controls.glassPane.cornerRadius,
+        displaySize[1],
+      )
 
       return await new Promise<Blob>((resolve, reject) => {
         outCanvas.toBlob((blob) => {
@@ -222,6 +304,8 @@ export async function createFlutedGlassRenderer(
       return
     disposed = true
     loop.stop()
+    activeSource?.dispose?.()
+    activeSource = null
     glassEffect.dispose()
     currentTexture.destroy()
     canvasSurface.dispose()
@@ -229,9 +313,10 @@ export async function createFlutedGlassRenderer(
   }
 
   return {
+    setSource,
     setPhotoFromUrl,
     setPhotoFromBlob,
-    getPhotoSize: () => [...photoSize],
+    getSourceSize: () => [...sourceSize],
     exportPng,
     dispose,
   }

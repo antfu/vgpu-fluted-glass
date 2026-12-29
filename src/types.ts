@@ -2,6 +2,18 @@ export type GlassMode = 'pane' | 'split-h' | 'split-v' | 'full'
 
 export type FluteProfile = 'cylinder' | 'wave' | 'prism' | 'convex'
 
+export type SourceKind = 'photo' | 'canvas' | 'dom' | 'webpage' | 'video'
+
+export type OverlayStyle = 'none' | 'editorial' | 'minimal' | 'badge'
+
+export type PresetId
+  = | 'summer-light'
+    | 'frosted-reed'
+    | 'crystal-prism'
+    | 'silk-ripple'
+    | 'macro-lens'
+    | 'diagonal-pleats'
+
 export type ResizeHandle
   = | 'move'
     | 'n'
@@ -22,6 +34,28 @@ export interface SamplePhoto {
   id: string
   label: string
   url: string
+  thumbnailUrl: string
+  photographer: string
+  unsplashUrl: string
+}
+
+export type GlassSourceDrawable
+  = | HTMLCanvasElement
+    | OffscreenCanvas
+    | HTMLImageElement
+    | HTMLVideoElement
+    | ImageBitmap
+
+export interface GlassSource {
+  readonly kind: 'static' | 'live'
+  readonly label: string
+  getSize: () => Vec2
+  /**
+   * Returns a drawable frame when the GPU texture should be uploaded,
+   * or `null` when nothing changed (or the source is not ready yet).
+   */
+  getFrame: (timeSeconds: number) => GlassSourceDrawable | null
+  dispose?: () => void
 }
 
 export interface InteractionState {
@@ -40,11 +74,10 @@ export interface InteractionState {
   isDragging: boolean
 }
 
-export interface GlassControlValues {
-  photo: string
-  mode: GlassMode
+export interface GlassOpticalSettings {
   flutes: {
-    count: number
+    /** Physical width of each individual flute in CSS pixels. */
+    width: number
     profile: FluteProfile
     angle: number
     refraction: number
@@ -65,6 +98,32 @@ export interface GlassControlValues {
     tint: string
     tintStrength: number
   }
+}
+
+export interface GlassOverlaySettings {
+  style: OverlayStyle
+  title: string
+  subtitle: string
+  meta: string
+  footer: string
+  color: string
+  opacity: number
+  clipToGlass: boolean
+}
+
+export interface GlassPreset {
+  id: PresetId
+  label: string
+  description: string
+  settings: GlassOpticalSettings
+}
+
+export interface GlassControlValues extends GlassOpticalSettings {
+  preset: PresetId
+  source: SourceKind
+  photo: string
+  mode: GlassMode
+  overlay: GlassOverlaySettings
   glassPane: {
     width: number
     height: number
@@ -77,6 +136,7 @@ export interface GlassControlValues {
 
 export interface GlassUniformParams extends Record<string, unknown> {
   photoSize: Vec2
+  canvasSize: Vec2
   paneCenter: Vec2
   paneHalfSize: Vec2
   dragVelocity: Vec2
@@ -88,7 +148,7 @@ export interface GlassUniformParams extends Record<string, unknown> {
   cornerRadius: number
   bevelWidth: number
   shadowStrength: number
-  fluteCount: number
+  fluteWidth: number
   fluteAngle: number
   fluteProfile: number
   refraction: number
@@ -103,4 +163,5 @@ export interface GlassUniformParams extends Record<string, unknown> {
   phaseOffset: number
   verticalShift: number
   glassBrightness: number
+  transparentBg: number
 }

@@ -1,12 +1,6 @@
 // @env browser
 import type { GlassControlValues, InteractionState, ResizeHandle, Vec2 } from './types'
-import {
-  DEFAULT_PANE_CENTER,
-  DEFAULT_PANE_HALF_SIZE,
-  DEFAULT_SPLIT_POS,
-  MAX_PANE_HALF_SIZE,
-  MIN_PANE_HALF_SIZE,
-} from './constants'
+import { DEFAULT_PANE_CENTER, DEFAULT_PANE_HALF_SIZE, DEFAULT_SPLIT_POS } from './constants'
 import { clamp, clampPaneBounds, cursorForHandle, hitTestGlass } from './physics'
 
 export interface InteractionBindings {
@@ -14,203 +8,253 @@ export interface InteractionBindings {
   dropOverlay: HTMLElement
   state: InteractionState
   getControls: () => GlassControlValues
-  getPhotoSize: () => Vec2
+  /** When true (DOM / Webpage modes), clicks outside the glass pass through to real HTML underneath. */
+  isPassthroughMode: () => boolean
   onPaneResizeCommit: (width: number, height: number) => void
-  onImageFile: (file: File) => void
+  onInteractionCommit?: () => void
+  onMediaFile: (file: File) => void
 }
 
-interface DragSnapshot {
-  pointerId: number
-  handle: ResizeHandle
-  startUv: Vec2
-  startCenter: Vec2
-  startHalfSize: Vec2
-  startSplit: number
-  startPhase: number
-}
-
-function getPointerUv(canvas: HTMLCanvasElement, event: PointerEvent): Vec2 {
+function getCanvasUv(canvas: HTMLCanvasElement, clientX: number, clientY: number): Vec2 {
   const rect = canvas.getBoundingClientRect()
-  const x = (event.clientX - rect.left) / Math.max(rect.width, 1)
-  const y = (event.clientY - rect.top) / Math.max(rect.height, 1)
+  if (rect.width <= 0 || rect.height <= 0)
+    return [0.5, 0.5]
   return [
-    clamp(x, 0, 1),
-    clamp(y, 0, 1),
+    (clientX - rect.left) / rect.width,
+    (clientY - rect.top) / rect.height,
   ]
 }
 
-function applyPaneEdgeResize(
-  handle: ResizeHandle,
-  uv: Vec2,
-  snap: DragSnapshot,
-): { center: Vec2, halfSize: Vec2 } {
-  let left = snap.startCenter[0] - snap.startHalfSize[0]
-  let right = snap.startCenter[0] + snap.startHalfSize[0]
-  let top = snap.startCenter[1] - snap.startHalfSize[1]
-  let bottom = snap.startCenter[1] + snap.startHalfSize[1]
+function getCanvasAspect(canvas: HTMLCanvasElement): number {
+  const rect = canvas.getBoundingClientRect()
+  if (rect.height <= 0)
+    return 1
+  return rect.width / rect.height
+}
 
-  const minWidth = MIN_PANE_HALF_SIZE * 2
-  const minHeight = MIN_PANE_HALF_SIZE * 2
-
-  if (handle.includes('w'))
-    left = clamp(uv[0], 0.01, right - minWidth)
-  if (handle.includes('e'))
-    right = clamp(uv[0], left + minWidth, 0.99)
-  if (handle.includes('n'))
-    top = clamp(uv[1], 0.01, bottom - minHeight)
-  if (handle.includes('s'))
-    bottom = clamp(uv[1], top + minHeight, 0.99)
-
-  return clampPaneBounds(
-    [(left + right) * 0.5, (top + bottom) * 0.5],
-    [(right - left) * 0.5, (bottom - top) * 0.5],
-  )
+function setDraggingUserSelect(dragging: boolean): void {
+  document.documentElement.classList.toggle('is-dragging-glass', dragging)
+  if (dragging)
+    window.getSelection()?.removeAllRanges()
 }
 
 export function attachCanvasInteraction(bindings: InteractionBindings): () => void {
-  const { canvas, dropOverlay, state, getControls, getPhotoSize, onPaneResizeCommit, onImageFile } = bindings
-  let drag: DragSnapshot | null = null
+  const {
+    canvas,
+    dropOverlay,
+    state,
+    getControls,
+    isPassthroughMode,
+    onPaneResizeCommit,
+    onInteractionCommit,
+    onMediaFile,
+  } = bindings
+
+  let activePointerId: number | null = null
+  let dragOffset: Vec2 = [0, 0]
+  let splitStartOffset = 0
+  let phaseStartUvX = 0
+  let phaseStartValue = 0
   let dragDepth = 0
 
-  function currentAspect(): number {
-    const [w, h] = getPhotoSize()
-    return w / Math.max(h, 1)
+  function setCanvasPassthrough(passThrough: boolean): void {
+    canvas.style.pointerEvents = passThrough ? 'none' : 'auto'
   }
 
-  function updateCursor(uv: Vec2): void {
-    const mode = getControls().mode
-    const handle = drag
-      ? drag.handle
-      : hitTestGlass(uv, mode, state, currentAspect())
-    canvas.style.cursor = cursorForHandle(handle, mode, Boolean(drag))
+  function updatePassthroughAt(clientX: number, clientY: number): void {
+    if (state.isDragging) {
+      setCanvasPassthrough(false)
+      return
+    }
+    if (!isPassthroughMode()) {
+      setCanvasPassthrough(false)
+      return
+    }
+    const rect = canvas.getBoundingClientRect()
+    if (
+      clientX < rect.left
+      || clientX > rect.right
+      || clientY < rect.top
+      || clientY > rect.bottom
+    ) {
+      setCanvasPassthrough(true)
+      return
+    }
+    const uv = getCanvasUv(canvas, clientX, clientY)
+    const controls = getControls()
+    const hit = hitTestGlass(uv, controls.mode, state, getCanvasAspect(canvas))
+    setCanvasPassthrough(hit === null)
+    if (hit !== null)
+      canvas.style.cursor = cursorForHandle(hit, controls.mode, false)
+  }
+
+  function onWindowPointerMove(event: PointerEvent): void {
+    updatePassthroughAt(event.clientX, event.clientY)
   }
 
   function onPointerDown(event: PointerEvent): void {
     if (event.button !== 0)
       return
+    const uv = getCanvasUv(canvas, event.clientX, event.clientY)
+    const controls = getControls()
+    const aspect = getCanvasAspect(canvas)
+    const hit = hitTestGlass(uv, controls.mode, state, aspect)
 
-    const uv = getPointerUv(canvas, event)
-    const mode = getControls().mode
-    let handle = hitTestGlass(uv, mode, state, currentAspect())
-
-    // Clicking outside the pane in pane mode smoothly brings the glass sheet under the pointer.
-    if (!handle && mode === 'pane') {
-      const clamped = clampPaneBounds(uv, state.targetPaneHalfSize)
-      state.targetPaneCenter = clamped.center
-      handle = 'move'
-    }
-    else if (!handle && (mode === 'split-h' || mode === 'split-v')) {
-      state.targetSplitPos = clamp(mode === 'split-h'
-        ? uv[1]
-        : uv[0], 0.04, 0.96)
-      handle = 'split'
-    }
-
-    if (!handle)
+    if (hit === null) {
+      if (isPassthroughMode())
+        return
+      if (controls.mode === 'pane') {
+        const clamped = clampPaneBounds(uv, state.targetPaneHalfSize)
+        state.targetPaneCenter = clamped.center
+        onInteractionCommit?.()
+        return
+      }
+      if (controls.mode === 'split-h') {
+        state.targetSplitPos = clamp(uv[1], 0.05, 0.95)
+        onInteractionCommit?.()
+        return
+      }
+      if (controls.mode === 'split-v') {
+        state.targetSplitPos = clamp(uv[0], 0.05, 0.95)
+        onInteractionCommit?.()
+        return
+      }
       return
-
-    canvas.setPointerCapture(event.pointerId)
-    state.isDragging = true
-    state.activeHandle = handle
-    drag = {
-      pointerId: event.pointerId,
-      handle,
-      startUv: uv,
-      startCenter: [...state.targetPaneCenter],
-      startHalfSize: [...state.targetPaneHalfSize],
-      startSplit: state.targetSplitPos,
-      startPhase: state.targetPhaseOffset,
     }
-    updateCursor(uv)
+
+    // Prevent browser text selection anywhere on the page while dragging or resizing glass.
+    event.preventDefault()
+    setDraggingUserSelect(true)
+
+    activePointerId = event.pointerId
+    canvas.setPointerCapture(event.pointerId)
+    state.activeHandle = hit
+    state.isDragging = true
+    state.targetPointerUv = uv
+
+    if (hit === 'move') {
+      dragOffset = [state.targetPaneCenter[0] - uv[0], state.targetPaneCenter[1] - uv[1]]
+    }
+    else if (hit === 'split') {
+      const coord = controls.mode === 'split-h'
+        ? uv[1]
+        : uv[0]
+      splitStartOffset = state.targetSplitPos - coord
+    }
+    else if (hit === 'phase') {
+      phaseStartUvX = uv[0]
+      phaseStartValue = state.targetPhaseOffset
+    }
+
+    canvas.style.cursor = cursorForHandle(hit, controls.mode, true)
+  }
+
+  function applyResizeHandle(handle: ResizeHandle, uv: Vec2): void {
+    let left = state.targetPaneCenter[0] - state.targetPaneHalfSize[0]
+    let right = state.targetPaneCenter[0] + state.targetPaneHalfSize[0]
+    let top = state.targetPaneCenter[1] - state.targetPaneHalfSize[1]
+    let bottom = state.targetPaneCenter[1] + state.targetPaneHalfSize[1]
+
+    if (handle.includes('w'))
+      left = Math.min(uv[0], right - 0.12)
+    if (handle.includes('e'))
+      right = Math.max(uv[0], left + 0.12)
+    if (handle.includes('n'))
+      top = Math.min(uv[1], bottom - 0.12)
+    if (handle.includes('s'))
+      bottom = Math.max(uv[1], top + 0.12)
+
+    const clamped = clampPaneBounds(
+      [(left + right) * 0.5, (top + bottom) * 0.5],
+      [(right - left) * 0.5, (bottom - top) * 0.5],
+    )
+    state.targetPaneCenter = clamped.center
+    state.targetPaneHalfSize = clamped.halfSize
   }
 
   function onPointerMove(event: PointerEvent): void {
-    const uv = getPointerUv(canvas, event)
+    const uv = getCanvasUv(canvas, event.clientX, event.clientY)
+    const controls = getControls()
     state.targetPointerUv = uv
 
-    if (!drag || drag.pointerId !== event.pointerId) {
-      updateCursor(uv)
+    if (activePointerId !== event.pointerId || !state.activeHandle) {
+      const hit = hitTestGlass(uv, controls.mode, state, getCanvasAspect(canvas))
+      canvas.style.cursor = cursorForHandle(hit, controls.mode, false)
       return
     }
 
-    const controls = getControls()
-    const dx = uv[0] - drag.startUv[0]
-    const dy = uv[1] - drag.startUv[1]
+    const handle = state.activeHandle
+    if (handle === 'phase') {
+      state.targetPhaseOffset = phaseStartValue + (uv[0] - phaseStartUvX) * 18
+      return
+    }
 
-    if (drag.handle === 'move') {
+    if (handle === 'split') {
+      const coord = controls.mode === 'split-h'
+        ? uv[1]
+        : uv[0]
+      state.targetSplitPos = clamp(coord + splitStartOffset, 0.05, 0.95)
+      return
+    }
+
+    if (handle === 'move') {
       const clamped = clampPaneBounds(
-        [drag.startCenter[0] + dx, drag.startCenter[1] + dy],
+        [uv[0] + dragOffset[0], uv[1] + dragOffset[1]],
         state.targetPaneHalfSize,
       )
       state.targetPaneCenter = clamped.center
-    }
-    else if (drag.handle === 'split') {
-      if (controls.mode === 'split-h') {
-        state.targetSplitPos = clamp(drag.startSplit + dy, 0.03, 0.97)
-        state.targetPhaseOffset = drag.startPhase - dx * controls.flutes.count * 0.45
-      }
-      else {
-        state.targetSplitPos = clamp(drag.startSplit + dx, 0.03, 0.97)
-        state.targetPhaseOffset = drag.startPhase - dy * controls.flutes.count * 0.45
-      }
-    }
-    else if (drag.handle === 'phase') {
-      const angle = (controls.flutes.angle * Math.PI) / 180
-      const projected = dx * Math.cos(angle) + dy * Math.sin(angle)
-      state.targetPhaseOffset = drag.startPhase - projected * controls.flutes.count * 0.75
-    }
-    else {
-      const resized = applyPaneEdgeResize(drag.handle, uv, drag)
-      state.targetPaneCenter = resized.center
-      state.targetPaneHalfSize = resized.halfSize
+      return
     }
 
-    updateCursor(uv)
+    applyResizeHandle(handle, uv)
   }
 
-  function finishDrag(event: PointerEvent): void {
-    if (!drag || drag.pointerId !== event.pointerId)
+  function endDrag(event: PointerEvent): void {
+    if (activePointerId !== event.pointerId)
       return
-    const finishedHandle = drag.handle
+    const handle = state.activeHandle
+    const wasResize = handle !== null
+      && handle !== 'move'
+      && handle !== 'split'
+      && handle !== 'phase'
+
     if (canvas.hasPointerCapture(event.pointerId))
       canvas.releasePointerCapture(event.pointerId)
-    drag = null
-    state.isDragging = false
+
+    activePointerId = null
     state.activeHandle = null
+    state.isDragging = false
+    setDraggingUserSelect(false)
 
-    if (
-      finishedHandle !== 'move'
-      && finishedHandle !== 'split'
-      && finishedHandle !== 'phase'
-    ) {
-      onPaneResizeCommit(state.targetPaneHalfSize[0] * 2, state.targetPaneHalfSize[1] * 2)
+    if (wasResize) {
+      onPaneResizeCommit(
+        Number((state.targetPaneHalfSize[0] * 2).toFixed(2)),
+        Number((state.targetPaneHalfSize[1] * 2).toFixed(2)),
+      )
     }
 
-    updateCursor(getPointerUv(canvas, event))
-  }
-
-  function onPointerLeave(): void {
-    if (!drag) {
-      state.targetPointerUv = [0.5, 0.5]
-      canvas.style.cursor = 'default'
-    }
+    onInteractionCommit?.()
+    updatePassthroughAt(event.clientX, event.clientY)
   }
 
   function onWheel(event: WheelEvent): void {
-    const mode = getControls().mode
-    if (mode !== 'pane')
+    if (getControls().mode !== 'pane')
       return
+    const uv = getCanvasUv(canvas, event.clientX, event.clientY)
+    if (isPassthroughMode()) {
+      const hit = hitTestGlass(uv, 'pane', state, getCanvasAspect(canvas))
+      if (hit === null)
+        return
+    }
     event.preventDefault()
-
-    const scale = Math.exp(-event.deltaY * 0.0014)
-    const nextHalf: Vec2 = [
-      clamp(state.targetPaneHalfSize[0] * scale, MIN_PANE_HALF_SIZE, MAX_PANE_HALF_SIZE),
-      clamp(state.targetPaneHalfSize[1] * scale, MIN_PANE_HALF_SIZE, MAX_PANE_HALF_SIZE),
-    ]
-    const clamped = clampPaneBounds(state.targetPaneCenter, nextHalf)
+    const scale = Math.exp(-event.deltaY * 0.0012)
+    const clamped = clampPaneBounds(state.targetPaneCenter, [
+      state.targetPaneHalfSize[0] * scale,
+      state.targetPaneHalfSize[1] * scale,
+    ])
     state.targetPaneCenter = clamped.center
     state.targetPaneHalfSize = clamped.halfSize
-    onPaneResizeCommit(clamped.halfSize[0] * 2, clamped.halfSize[1] * 2)
+    onInteractionCommit?.()
   }
 
   function onDoubleClick(): void {
@@ -218,59 +262,55 @@ export function attachCanvasInteraction(bindings: InteractionBindings): () => vo
     state.targetPaneHalfSize = [...DEFAULT_PANE_HALF_SIZE]
     state.targetSplitPos = DEFAULT_SPLIT_POS
     state.targetPhaseOffset = 0
-    onPaneResizeCommit(DEFAULT_PANE_HALF_SIZE[0] * 2, DEFAULT_PANE_HALF_SIZE[1] * 2)
-  }
-
-  function hasImageFiles(dt: DataTransfer | null): boolean {
-    if (!dt)
-      return false
-    return Array.from(dt.types).includes('Files')
+    onInteractionCommit?.()
   }
 
   function onDragEnter(event: DragEvent): void {
-    if (!hasImageFiles(event.dataTransfer))
+    if (!event.dataTransfer?.types.includes('Files'))
       return
     event.preventDefault()
     dragDepth += 1
-    dropOverlay.classList.add('visible')
+    dropOverlay.classList.add('is-visible')
   }
 
   function onDragOver(event: DragEvent): void {
-    if (!hasImageFiles(event.dataTransfer))
+    if (!event.dataTransfer?.types.includes('Files'))
       return
     event.preventDefault()
-    if (event.dataTransfer)
-      event.dataTransfer.dropEffect = 'copy'
+    event.dataTransfer.dropEffect = 'copy'
   }
 
   function onDragLeave(event: DragEvent): void {
-    if (!hasImageFiles(event.dataTransfer))
+    if (!event.dataTransfer?.types.includes('Files'))
       return
+    event.preventDefault()
     dragDepth = Math.max(0, dragDepth - 1)
     if (dragDepth === 0)
-      dropOverlay.classList.remove('visible')
+      dropOverlay.classList.remove('is-visible')
   }
 
   function onDrop(event: DragEvent): void {
     event.preventDefault()
     dragDepth = 0
-    dropOverlay.classList.remove('visible')
+    dropOverlay.classList.remove('is-visible')
     const file = event.dataTransfer?.files?.[0]
-    if (file && file.type.startsWith('image/'))
-      onImageFile(file)
+    if (file && (file.type.startsWith('image/') || file.type.startsWith('video/')))
+      onMediaFile(file)
   }
 
   function onPaste(event: ClipboardEvent): void {
+    const target = event.target as HTMLElement | null
+    if (target?.isContentEditable || target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA')
+      return
     const items = event.clipboardData?.items
     if (!items)
       return
     for (const item of items) {
-      if (item.type.startsWith('image/')) {
+      if (item.type.startsWith('image/') || item.type.startsWith('video/')) {
         const file = item.getAsFile()
         if (file) {
-          event.preventDefault()
-          onImageFile(file)
-          return
+          onMediaFile(file)
+          break
         }
       }
     }
@@ -278,12 +318,11 @@ export function attachCanvasInteraction(bindings: InteractionBindings): () => vo
 
   canvas.addEventListener('pointerdown', onPointerDown)
   canvas.addEventListener('pointermove', onPointerMove)
-  canvas.addEventListener('pointerup', finishDrag)
-  canvas.addEventListener('pointercancel', finishDrag)
-  canvas.addEventListener('pointerleave', onPointerLeave)
+  canvas.addEventListener('pointerup', endDrag)
+  canvas.addEventListener('pointercancel', endDrag)
   canvas.addEventListener('wheel', onWheel, { passive: false })
   canvas.addEventListener('dblclick', onDoubleClick)
-
+  window.addEventListener('pointermove', onWindowPointerMove, true)
   window.addEventListener('dragenter', onDragEnter)
   window.addEventListener('dragover', onDragOver)
   window.addEventListener('dragleave', onDragLeave)
@@ -291,14 +330,14 @@ export function attachCanvasInteraction(bindings: InteractionBindings): () => vo
   window.addEventListener('paste', onPaste)
 
   return () => {
+    setDraggingUserSelect(false)
     canvas.removeEventListener('pointerdown', onPointerDown)
     canvas.removeEventListener('pointermove', onPointerMove)
-    canvas.removeEventListener('pointerup', finishDrag)
-    canvas.removeEventListener('pointercancel', finishDrag)
-    canvas.removeEventListener('pointerleave', onPointerLeave)
+    canvas.removeEventListener('pointerup', endDrag)
+    canvas.removeEventListener('pointercancel', endDrag)
     canvas.removeEventListener('wheel', onWheel)
     canvas.removeEventListener('dblclick', onDoubleClick)
-
+    window.removeEventListener('pointermove', onWindowPointerMove, true)
     window.removeEventListener('dragenter', onDragEnter)
     window.removeEventListener('dragover', onDragOver)
     window.removeEventListener('dragleave', onDragLeave)

@@ -1,10 +1,28 @@
 {
   "name": "vgpu-fluted-glass",
   "type": "module",
-  "version": "0.0.1",
-  "private": true,
+  "version": "0.1.0",
   "packageManager": "pnpm@12.31.0",
-  "description": "Interactive draggable fluted glass photo shader playground built with Vercel vgpu and DialKit",
+  "description": "Interactive draggable fluted / reeded glass WebGPU refraction playground built with Vercel vgpu and DialKit",
+  "author": "Anthony Fu <anthonyfu117@hotmail.com>",
+  "license": "MIT",
+  "homepage": "https://github.com/antfu/vgpu-fluted-glass#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/antfu/vgpu-fluted-glass.git"
+  },
+  "bugs": "https://github.com/antfu/vgpu-fluted-glass/issues",
+  "keywords": [
+    "webgpu",
+    "vgpu",
+    "wgsl",
+    "shader",
+    "fluted-glass",
+    "reeded-glass",
+    "refraction",
+    "dialkit",
+    "playground"
+  ],
   "scripts": {
     "dev": "vite",
     "build": "vite build",

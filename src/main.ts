@@ -1,206 +1,692 @@
 // @env browser
 import type { FlutedGlassRenderer } from './renderer'
-import type { GlassMode, Vec2 } from './types'
+import type { MountedScene } from './scenes'
+import type { DomGlassSource } from './sources'
+import type { GlassControlValues, GlassMode, OverlayStyle, PresetId, SamplePhoto, SourceKind, Vec2 } from './types'
 import { DEFAULT_PANE_CENTER, DEFAULT_PANE_HALF_SIZE, DEFAULT_SPLIT_POS } from './constants'
 import { createPlaygroundControls } from './controls'
+import { parseHashState, readLocationQueryString, serializeHashState } from './hash-state'
 import { attachCanvasInteraction } from './interaction'
+import { createGlassOverlayController } from './overlay'
 import { clampPaneBounds, createInitialInteractionState } from './physics'
+import { GLASS_PRESETS, isPresetId } from './presets'
 import { createFlutedGlassRenderer } from './renderer'
-import { createSamplePhotos } from './samples'
+import { SAMPLE_PHOTOS } from './samples'
+import { mountInteractiveDomScene } from './scenes'
+import {
+  createDomSource,
+  createImageSourceFromBlob,
+  createKineticCanvasDemo,
+  createVideoSourceFromFile,
+  createWebpageSource,
+} from './sources'
 import './style.css'
 
-function requireElement<T extends HTMLElement>(selector: string): T {
-  const el = document.querySelector<T>(selector)
-  if (!el)
-    throw new Error(`Missing required DOM element: ${selector}`)
-  return el
+const canvas = document.querySelector<HTMLCanvasElement>('#glass-canvas')!
+const overlayEl = document.querySelector<HTMLElement>('#glass-overlay')!
+const photoBackdropCanvas = document.querySelector<HTMLCanvasElement>('#photo-backdrop-canvas')!
+const underneathCanvas = document.querySelector<HTMLCanvasElement>('#underneath-canvas')!
+const domSceneHost = document.querySelector<HTMLElement>('#dom-scene-host')!
+const webpageGlassPortal = document.querySelector<HTMLElement>('#webpage-glass-portal')!
+const stageFrame = document.querySelector<HTMLElement>('#stage-frame')!
+const topbarEl = document.querySelector<HTMLElement>('#topbar')!
+const hudEl = document.querySelector<HTMLElement>('#hud')!
+const dropOverlay = document.querySelector<HTMLElement>('#drop-overlay')!
+const errorBanner = document.querySelector<HTMLElement>('#error-banner')!
+const errorMessage = document.querySelector<HTMLElement>('#error-message')!
+const uploadBtn = document.querySelector<HTMLButtonElement>('#upload-btn')!
+const overlayBtn = document.querySelector<HTMLButtonElement>('#overlay-btn')!
+const fileInput = document.querySelector<HTMLInputElement>('#file-input')!
+const presetSelect = document.querySelector<HTMLSelectElement>('#preset-select')!
+const photoCredit = document.querySelector<HTMLElement>('#photo-credit')!
+const docsBtn = document.querySelector<HTMLButtonElement>('#docs-btn')!
+const docsModal = document.querySelector<HTMLElement>('#docs-modal')!
+const docsClose = document.querySelector<HTMLButtonElement>('#docs-close')!
+const docsPresetsEl = document.querySelector<HTMLElement>('#docs-presets')!
+const modeButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-mode]'))
+const sourceButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-source]'))
+
+const interaction = createInitialInteractionState()
+const overlayController = createGlassOverlayController(overlayEl)
+
+let renderer: FlutedGlassRenderer | null = null
+let activeSourceKind: SourceKind = 'photo'
+let activePhotoSize: Vec2 = [900, 1180]
+let lastPhotoUrl = SAMPLE_PHOTOS[0]!.url
+let lastPhotoCredit: SamplePhoto | null = SAMPLE_PHOTOS[0]!
+let mountedDomScene: MountedScene | null = null
+let activeDomSource: DomGlassSource | null = null
+let resizeRafId: number | null = null
+
+interface SafeBounds {
+  left: number
+  top: number
+  width: number
+  height: number
 }
 
-function fitCanvasToPhoto(frameEl: HTMLElement, [width, height]: Vec2): void {
-  frameEl.style.aspectRatio = `${width} / ${height}`
+function measureDialKitInset(): number {
+  const panel = document.querySelector<HTMLElement>('.dialkit-panel-inner')
+  if (!panel)
+    return 16
+  const rect = panel.getBoundingClientRect()
+  if (rect.width <= 0 || rect.height <= 0)
+    return 16
+  return Math.max(16, window.innerWidth - rect.left + 16)
 }
 
-function triggerDownload(blob: Blob, filename: string): void {
+function computeSafeStageBounds(): SafeBounds {
+  const topRect = topbarEl.getBoundingClientRect()
+  const hudRect = hudEl.getBoundingClientRect()
+  const rightInset = measureDialKitInset()
+  const leftInset = 16
+  const topInset = Math.max(16, Math.ceil(topRect.bottom) + 10)
+  const bottomInset = Math.max(64, Math.ceil(window.innerHeight - hudRect.top) + 12)
+  return {
+    left: leftInset,
+    top: topInset,
+    width: Math.max(240, window.innerWidth - leftInset - rightInset),
+    height: Math.max(200, window.innerHeight - topInset - bottomInset),
+  }
+}
+
+function paintPhotoBackdrop(drawable: CanvasImageSource, size: Vec2): void {
+  const [w, h] = size
+  if (w <= 0 || h <= 0)
+    return
+  activePhotoSize = [w, h]
+  if (photoBackdropCanvas.width !== w || photoBackdropCanvas.height !== h) {
+    photoBackdropCanvas.width = w
+    photoBackdropCanvas.height = h
+  }
+  const ctx = photoBackdropCanvas.getContext('2d')
+  if (ctx) {
+    ctx.clearRect(0, 0, w, h)
+    ctx.drawImage(drawable, 0, 0, w, h)
+  }
+  fitStageToSize(activePhotoSize)
+}
+
+async function fetchImageBlob(url: string): Promise<Blob> {
+  const response = await fetch(url, { mode: 'cors' })
+  if (!response.ok)
+    throw new Error(`Failed to fetch image (${response.status})`)
+  return response.blob()
+}
+
+function fitStageToSize(size: Vec2): void {
+  const aspect = Math.max(0.45, Math.min(2.4, size[0] / Math.max(1, size[1])))
+  const safe = computeSafeStageBounds()
+
+  let width = safe.width
+  let height = width / aspect
+  if (height > safe.height) {
+    height = safe.height
+    width = height * aspect
+  }
+
+  const roundedW = Math.max(220, Math.round(width))
+  const roundedH = Math.max(200, Math.round(height))
+  const left = Math.round(safe.left + (safe.width - roundedW) * 0.5)
+  const top = Math.round(safe.top + (safe.height - roundedH) * 0.5)
+
+  stageFrame.style.left = `${left}px`
+  stageFrame.style.top = `${top}px`
+  stageFrame.style.width = `${roundedW}px`
+  stageFrame.style.height = `${roundedH}px`
+}
+
+function scheduleLayoutUpdate(): void {
+  if (resizeRafId !== null)
+    return
+  resizeRafId = requestAnimationFrame(() => {
+    resizeRafId = null
+    fitStageToSize(activePhotoSize)
+    if (activeSourceKind === 'webpage')
+      void activeDomSource?.refresh()
+  })
+}
+
+function syncStagePortal(isWebpage: boolean): void {
+  document.body.classList.toggle('is-webpage-glass', isWebpage)
+  const targetParent = isWebpage ? webpageGlassPortal : stageFrame
+  if (canvas.parentElement !== targetParent)
+    targetParent.appendChild(canvas)
+  if (overlayEl.parentElement !== targetParent)
+    targetParent.appendChild(overlayEl)
+}
+
+function setCreditHtml(photo: SamplePhoto | null, fallbackLabel?: string): void {
+  if (photo) {
+    photoCredit.innerHTML = `Photo via <a href="${photo.unsplashUrl}" target="_blank" rel="noopener noreferrer">${photo.photographer} / Unsplash</a>`
+    return
+  }
+  photoCredit.textContent = fallbackLabel ?? ''
+}
+
+function syncHudMode(mode: GlassMode): void {
+  for (const btn of modeButtons)
+    btn.classList.toggle('is-active', btn.dataset.mode === mode)
+}
+
+function syncHudSource(source: SourceKind): void {
+  for (const btn of sourceButtons)
+    btn.classList.toggle('is-active', btn.dataset.source === source)
+}
+
+function syncHudPreset(preset: PresetId): void {
+  if (presetSelect.value !== preset)
+    presetSelect.value = preset
+}
+
+function syncHudOverlay(style: OverlayStyle): void {
+  overlayBtn.classList.toggle('is-active', style !== 'none')
+}
+
+function populatePresetControls(onPick: (presetId: PresetId) => void): void {
+  presetSelect.innerHTML = GLASS_PRESETS
+    .map(p => `<option value="${p.id}">${p.label}</option>`)
+    .join('')
+
+  docsPresetsEl.innerHTML = GLASS_PRESETS
+    .map(p => `<button type="button" class="docs-preset-card" data-doc-preset="${p.id}"><div class="docs-preset-name">${p.label}</div><div class="docs-preset-desc">${p.description}</div></button>`)
+    .join('')
+
+  docsPresetsEl.addEventListener('click', (event) => {
+    const target = (event.target as HTMLElement).closest<HTMLElement>('[data-doc-preset]')
+    const id = target?.dataset.docPreset
+    if (id && isPresetId(id)) {
+      onPick(id)
+      docsModal.hidden = true
+    }
+  })
+}
+
+function findSamplePhotoByUrl(url: string): SamplePhoto | null {
+  return SAMPLE_PHOTOS.find(s => s.url === url) ?? null
+}
+
+function teardownLiveScenes(): void {
+  underneathCanvas.classList.remove('is-active')
+  domSceneHost.classList.remove('is-active')
+  mountedDomScene?.destroy()
+  mountedDomScene = null
+  activeDomSource = null
+}
+
+async function loadPhotoBlob(
+  blob: Blob,
+  label: string,
+  credit: SamplePhoto | null,
+  fallbackCredit: string,
+): Promise<void> {
+  if (!renderer)
+    return
+
+  // Paint the crisp backdrop canvas once (retains its own pixel buffer for Webpage mode).
+  const backdropBitmap = await createImageBitmap(blob)
+  paintPhotoBackdrop(backdropBitmap, [backdropBitmap.width, backdropBitmap.height])
+  backdropBitmap.close()
+
+  if (activeSourceKind === 'webpage') {
+    setCreditHtml(credit, `Whole webpage · ${fallbackCredit}`)
+    await activeDomSource?.refresh()
+    return
+  }
+
+  const source = await createImageSourceFromBlob(blob, label)
+  teardownLiveScenes()
+  syncStagePortal(false)
+  activeSourceKind = 'photo'
+  syncHudSource('photo')
+  renderer.setSource(source)
+  setCreditHtml(credit, fallbackCredit)
+}
+
+async function loadPhotoUrl(url: string): Promise<void> {
+  if (!renderer || !url)
+    return
+  try {
+    const blob = await fetchImageBlob(url)
+    lastPhotoUrl = url
+    lastPhotoCredit = findSamplePhotoByUrl(url)
+    await loadPhotoBlob(blob, 'photo-url', lastPhotoCredit, 'Custom photo')
+  }
+  catch (err) {
+    console.error('[vgpu-fluted-glass] Failed to load photo:', err)
+  }
+}
+
+async function loadMediaFile(file: File): Promise<void> {
+  if (!renderer)
+    return
+  try {
+    if (file.type.startsWith('video/')) {
+      teardownLiveScenes()
+      syncStagePortal(false)
+      activeSourceKind = 'photo'
+      syncHudSource('photo')
+      const source = await createVideoSourceFromFile(file)
+      renderer.setSource(source)
+      activePhotoSize = source.getSize()
+      fitStageToSize(activePhotoSize)
+      setCreditHtml(null, `Live video · ${file.name}`)
+      return
+    }
+    lastPhotoCredit = null
+    await loadPhotoBlob(file, file.name, null, `Local photo · ${file.name}`)
+  }
+  catch (err) {
+    console.error('[vgpu-fluted-glass] Failed to load media file:', err)
+  }
+}
+
+let bootstrapped = false
+
+function mapStagePaneToViewport(): void {
+  const stageRect = stageFrame.getBoundingClientRect()
+  const vw = Math.max(1, window.innerWidth)
+  const vh = Math.max(1, window.innerHeight)
+  if (stageRect.width <= 0 || stageRect.height <= 0)
+    return
+  const cx = (stageRect.left + interaction.paneCenter[0] * stageRect.width) / vw
+  const cy = (stageRect.top + interaction.paneCenter[1] * stageRect.height) / vh
+  const hw = (interaction.paneHalfSize[0] * stageRect.width) / vw
+  const hh = (interaction.paneHalfSize[1] * stageRect.height) / vh
+  const clamped = clampPaneBounds([cx, cy], [hw, hh])
+  interaction.paneCenter = [...clamped.center]
+  interaction.targetPaneCenter = [...clamped.center]
+  interaction.paneHalfSize = [...clamped.halfSize]
+  interaction.targetPaneHalfSize = [...clamped.halfSize]
+}
+
+function mapViewportPaneToStage(): void {
+  const stageRect = stageFrame.getBoundingClientRect()
+  const vw = Math.max(1, window.innerWidth)
+  const vh = Math.max(1, window.innerHeight)
+  if (stageRect.width <= 0 || stageRect.height <= 0)
+    return
+  const cx = (interaction.paneCenter[0] * vw - stageRect.left) / stageRect.width
+  const cy = (interaction.paneCenter[1] * vh - stageRect.top) / stageRect.height
+  const hw = (interaction.paneHalfSize[0] * vw) / stageRect.width
+  const hh = (interaction.paneHalfSize[1] * vh) / stageRect.height
+  const clamped = clampPaneBounds([cx, cy], [hw, hh])
+  interaction.paneCenter = [...clamped.center]
+  interaction.targetPaneCenter = [...clamped.center]
+  interaction.paneHalfSize = [...clamped.halfSize]
+  interaction.targetPaneHalfSize = [...clamped.halfSize]
+}
+
+function transitionPaneForSource(
+  prevKind: SourceKind,
+  nextKind: SourceKind,
+  initialPaneOverride: boolean,
+): void {
+  if (prevKind === 'webpage' && nextKind !== 'webpage' && bootstrapped) {
+    mapViewportPaneToStage()
+    return
+  }
+  if (prevKind !== 'webpage' && nextKind === 'webpage' && !initialPaneOverride) {
+    if (bootstrapped) {
+      mapStagePaneToViewport()
+    }
+    else {
+      interaction.paneCenter = [0.68, 0.50]
+      interaction.targetPaneCenter = [0.68, 0.50]
+      interaction.paneHalfSize = [0.22, 0.25]
+      interaction.targetPaneHalfSize = [0.22, 0.25]
+    }
+  }
+}
+
+async function activateSource(kind: SourceKind, initialPaneOverride = false): Promise<void> {
+  if (!renderer)
+    return
+  const prevKind = activeSourceKind
+  activeSourceKind = kind
+  syncHudSource(kind)
+
+  if (kind !== 'webpage')
+    transitionPaneForSource(prevKind, kind, initialPaneOverride)
+
+  if (kind === 'photo') {
+    teardownLiveScenes()
+    syncStagePortal(false)
+    await loadPhotoUrl(lastPhotoUrl)
+    return
+  }
+
+  if (kind === 'canvas') {
+    teardownLiveScenes()
+    syncStagePortal(false)
+    underneathCanvas.classList.add('is-active')
+    const source = createKineticCanvasDemo(underneathCanvas)
+    renderer.setSource(source)
+    activePhotoSize = source.getSize()
+    fitStageToSize(activePhotoSize)
+    setCreditHtml(null, 'Live 2D <canvas> underneath · 60fps')
+    return
+  }
+
+  if (kind === 'dom') {
+    teardownLiveScenes()
+    syncStagePortal(false)
+    domSceneHost.classList.add('is-active')
+    activePhotoSize = [760, 980]
+    fitStageToSize(activePhotoSize)
+    mountedDomScene = mountInteractiveDomScene(domSceneHost, () => {
+      void activeDomSource?.refresh()
+    })
+    const domSource = createDomSource(mountedDomScene.element, { label: 'interactive-dom' })
+    activeDomSource = domSource
+    renderer.setSource(domSource)
+    await domSource.refresh()
+    setCreditHtml(null, 'Interactive DOM-in-Canvas · click outside glass to edit')
+    return
+  }
+
+  // Whole Webpage mode: keep the real photo + topbar + HUD + DialKit visible underneath,
+  // and float the WebGPU fluted glass ABOVE DialKit across the full viewport.
+  teardownLiveScenes()
+  fitStageToSize(activePhotoSize)
+  transitionPaneForSource(prevKind, 'webpage', initialPaneOverride)
+  syncStagePortal(true)
+
+  const webpageSource = createWebpageSource(document.body, {
+    label: 'whole-webpage',
+  })
+  activeDomSource = webpageSource
+  renderer.setSource(webpageSource)
+  await webpageSource.refresh()
+  setCreditHtml(lastPhotoCredit, 'Whole webpage · drag glass over the photo, HUD & DialKit')
+}
+
+let hashSyncTimer: number | null = null
+let suppressHashWrite = false
+
+function flushHashStateWith(values: GlassControlValues): void {
+  if (!bootstrapped || suppressHashWrite)
+    return
+  const serialized = serializeHashState(values, interaction, SAMPLE_PHOTOS)
+  const targetHash = serialized
+    ? `#${serialized}`
+    : ''
+  if (window.location.hash === targetHash)
+    return
+  const baseUrl = `${window.location.pathname}${window.location.search}`
+  window.history.replaceState(null, '', targetHash
+    ? `${baseUrl}${targetHash}`
+    : baseUrl)
+}
+
+function resetGlassPosition(): void {
+  if (activeSourceKind === 'webpage') {
+    interaction.targetPaneCenter = [0.68, 0.50]
+    interaction.targetPaneHalfSize = [0.22, 0.25]
+  }
+  else {
+    interaction.targetPaneCenter = [...DEFAULT_PANE_CENTER]
+    interaction.targetPaneHalfSize = [...DEFAULT_PANE_HALF_SIZE]
+  }
+  interaction.targetSplitPos = DEFAULT_SPLIT_POS
+  interaction.targetPhaseOffset = 0
+}
+
+async function triggerExportPng(): Promise<void> {
+  if (!renderer)
+    return
+  const blob = await renderer.exportPng()
   const url = URL.createObjectURL(blob)
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = filename
-  document.body.append(anchor)
-  anchor.click()
-  anchor.remove()
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `fluted-glass-${Date.now()}.png`
+  link.click()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-async function fileToDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(typeof reader.result === 'string'
-      ? reader.result
-      : '')
-    reader.onerror = () => reject(reader.error ?? new Error('Failed to read image file'))
-    reader.readAsDataURL(file)
+let pendingSync: (() => void) | null = null
+
+const controls = createPlaygroundControls(SAMPLE_PHOTOS, {
+  onPhotoChange: url => void loadPhotoUrl(url),
+  onSourceChange: kind => void activateSource(kind),
+  onPresetChange: preset => syncHudPreset(preset),
+  onPaneSizeChange: (width, height) => {
+    interaction.targetPaneHalfSize = [width * 0.5, height * 0.5]
+  },
+  onChange: () => pendingSync?.(),
+  onAction: (action) => {
+    if (action === 'uploadMedia') {
+      fileInput.click()
+    }
+    else if (action === 'exportPng') {
+      void triggerExportPng()
+    }
+    else if (action === 'resetGlass') {
+      resetGlassPosition()
+      pendingSync?.()
+    }
+  },
+})
+
+function flushHashState(): void {
+  flushHashStateWith(controls.getValues())
+}
+
+function scheduleHashSync(): void {
+  if (!bootstrapped || suppressHashWrite)
+    return
+  if (hashSyncTimer !== null)
+    window.clearTimeout(hashSyncTimer)
+  hashSyncTimer = window.setTimeout(() => {
+    hashSyncTimer = null
+    flushHashState()
+  }, 120)
+}
+
+pendingSync = scheduleHashSync
+
+populatePresetControls(presetId => controls.applyPreset(presetId))
+
+function syncInitialFromControls(): void {
+  const values = controls.getValues()
+  syncHudMode(values.mode)
+  syncHudSource(values.source)
+  syncHudPreset(values.preset)
+  syncHudOverlay(values.overlay.style)
+  interaction.paneHalfSize = [values.glassPane.width * 0.5, values.glassPane.height * 0.5]
+  interaction.targetPaneHalfSize = [values.glassPane.width * 0.5, values.glassPane.height * 0.5]
+}
+
+function applyParsedInteraction(parsed: ReturnType<typeof parseHashState>): boolean {
+  let hasPaneOverride = false
+  if (parsed.paneCenter) {
+    interaction.paneCenter = [...parsed.paneCenter]
+    interaction.targetPaneCenter = [...parsed.paneCenter]
+    hasPaneOverride = true
+  }
+  if (parsed.paneHalfSize) {
+    interaction.paneHalfSize = [...parsed.paneHalfSize]
+    interaction.targetPaneHalfSize = [...parsed.paneHalfSize]
+    hasPaneOverride = true
+  }
+  if (parsed.splitPos !== undefined) {
+    interaction.splitPos = parsed.splitPos
+    interaction.targetSplitPos = parsed.splitPos
+  }
+  if (parsed.phaseOffset !== undefined) {
+    interaction.phaseOffset = parsed.phaseOffset
+    interaction.targetPhaseOffset = parsed.phaseOffset
+  }
+  return hasPaneOverride
+}
+
+function applyUrlQueryOverrides(): { source: SourceKind, photoUrl: string, hasPaneOverride: boolean } {
+  const rawQuery = readLocationQueryString()
+  const parsed = parseHashState(rawQuery, SAMPLE_PHOTOS)
+  controls.applyHashState(parsed)
+
+  const values = controls.getValues()
+  syncHudMode(values.mode)
+  syncHudSource(values.source)
+  syncHudPreset(values.preset)
+  syncHudOverlay(values.overlay.style)
+
+  const hasPaneOverride = applyParsedInteraction(parsed)
+  if (parsed.docs)
+    docsModal.hidden = false
+
+  return {
+    source: values.source,
+    photoUrl: values.photo,
+    hasPaneOverride,
+  }
+}
+
+async function applyLiveHashChange(): Promise<void> {
+  const parsed = parseHashState(readLocationQueryString(), SAMPLE_PHOTOS)
+  suppressHashWrite = true
+  try {
+    const prevSource = activeSourceKind
+    const prevPhoto = lastPhotoUrl
+    controls.applyHashState(parsed)
+    applyParsedInteraction(parsed)
+    const values = controls.getValues()
+    syncHudMode(values.mode)
+    syncHudSource(values.source)
+    syncHudPreset(values.preset)
+    syncHudOverlay(values.overlay.style)
+
+    if (values.photo && values.photo !== prevPhoto)
+      await loadPhotoUrl(values.photo)
+    if (values.source !== prevSource)
+      await activateSource(values.source, Boolean(parsed.paneCenter || parsed.paneHalfSize))
+    if (parsed.docs !== undefined)
+      docsModal.hidden = !parsed.docs
+  }
+  finally {
+    suppressHashWrite = false
+  }
+}
+
+uploadBtn.addEventListener('click', () => fileInput.click())
+fileInput.addEventListener('change', () => {
+  const file = fileInput.files?.[0]
+  if (file)
+    void loadMediaFile(file)
+  fileInput.value = ''
+})
+
+for (const btn of modeButtons) {
+  btn.addEventListener('click', () => {
+    const mode = btn.dataset.mode as GlassMode | undefined
+    if (mode) {
+      controls.setMode(mode)
+      syncHudMode(mode)
+    }
   })
 }
 
-async function bootstrap(): Promise<void> {
-  const canvas = requireElement<HTMLCanvasElement>('#glass-canvas')
-  const frameEl = requireElement<HTMLElement>('#stage-frame')
-  const dropOverlay = requireElement<HTMLElement>('#drop-overlay')
-  const fileInput = requireElement<HTMLInputElement>('#photo-input')
-  const uploadBtn = requireElement<HTMLButtonElement>('#upload-btn')
-  const modeButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-mode]'))
-  const fallbackEl = requireElement<HTMLElement>('#webgpu-fallback')
-  const fallbackMsg = requireElement<HTMLElement>('#fallback-message')
-
-  const samples = createSamplePhotos()
-  const interaction = createInitialInteractionState()
-
-  let renderer: FlutedGlassRenderer | null = null
-  let activeObjectUrl: string | null = null
-
-  function highlightModeButtons(mode: GlassMode): void {
-    for (const btn of modeButtons)
-      btn.dataset.active = String(btn.dataset.mode === mode)
-  }
-
-  async function loadPhotoUrl(url: string): Promise<void> {
-    if (!renderer || !url)
-      return
-    try {
-      const size = await renderer.setPhotoFromUrl(url)
-      fitCanvasToPhoto(frameEl, size)
-    }
-    catch (error) {
-      console.error('Failed to load photo URL:', error)
-    }
-  }
-
-  const controls = createPlaygroundControls(samples, {
-    onPhotoChange: (url) => {
-      void loadPhotoUrl(url)
-    },
-    onPaneSizeChange: (width, height) => {
-      const clamped = clampPaneBounds(interaction.targetPaneCenter, [width * 0.5, height * 0.5])
-      interaction.targetPaneCenter = clamped.center
-      interaction.targetPaneHalfSize = clamped.halfSize
-    },
-    onAction: (action) => {
-      if (action === 'uploadPhoto') {
-        fileInput.click()
-      }
-      else if (action === 'resetGlass') {
-        interaction.targetPaneCenter = [...DEFAULT_PANE_CENTER]
-        interaction.targetPaneHalfSize = [...DEFAULT_PANE_HALF_SIZE]
-        interaction.targetSplitPos = DEFAULT_SPLIT_POS
-        interaction.targetPhaseOffset = 0
-        controls.syncPaneSize(DEFAULT_PANE_HALF_SIZE[0] * 2, DEFAULT_PANE_HALF_SIZE[1] * 2)
-      }
-      else if (action === 'exportPng' && renderer) {
-        void renderer.exportPng().then((blob) => {
-          triggerDownload(blob, `fluted-glass-${Date.now()}.png`)
-        }).catch((error) => {
-          console.error('Failed to export PNG:', error)
-        })
-      }
-    },
+for (const btn of sourceButtons) {
+  btn.addEventListener('click', () => {
+    const source = btn.dataset.source as SourceKind | undefined
+    if (source)
+      controls.setSourceKind(source)
   })
+}
 
-  async function loadPhotoFile(file: File): Promise<void> {
-    if (!renderer)
-      return
-    try {
-      const size = await renderer.setPhotoFromBlob(file)
-      fitCanvasToPhoto(frameEl, size)
+presetSelect.addEventListener('change', () => {
+  if (isPresetId(presetSelect.value))
+    controls.applyPreset(presetSelect.value)
+})
 
-      // Update DialKit's image control preview cleanly.
-      if (file.size <= 8 * 1024 * 1024) {
-        const dataUrl = await fileToDataUrl(file)
-        if (dataUrl)
-          controls.setPhotoValue(dataUrl)
-      }
-      else {
-        if (activeObjectUrl)
-          URL.revokeObjectURL(activeObjectUrl)
-        activeObjectUrl = URL.createObjectURL(file)
-        controls.setPhotoValue(activeObjectUrl)
-      }
-    }
-    catch (error) {
-      console.error('Failed to load dropped photo:', error)
-    }
-  }
+overlayBtn.addEventListener('click', () => {
+  const next: OverlayStyle = controls.getValues().overlay.style === 'none'
+    ? 'editorial'
+    : 'none'
+  controls.setOverlayStyle(next)
+  syncHudOverlay(next)
+})
 
-  // Sync initial pane size from persisted DialKit state if present.
-  const initial = controls.getValues()
-  const initialClamped = clampPaneBounds(
-    interaction.targetPaneCenter,
-    [initial.glassPane.width * 0.5, initial.glassPane.height * 0.5],
-  )
-  interaction.paneCenter = [...initialClamped.center]
-  interaction.targetPaneCenter = [...initialClamped.center]
-  interaction.paneHalfSize = [...initialClamped.halfSize]
-  interaction.targetPaneHalfSize = [...initialClamped.halfSize]
-  highlightModeButtons(initial.mode)
+docsBtn.addEventListener('click', () => {
+  docsModal.hidden = false
+})
+docsClose.addEventListener('click', () => {
+  docsModal.hidden = true
+})
+docsModal.addEventListener('click', (event) => {
+  if (event.target === docsModal)
+    docsModal.hidden = true
+})
+window.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && !docsModal.hidden)
+    docsModal.hidden = true
+})
+
+async function bootstrap(): Promise<void> {
+  syncInitialFromControls()
+  const { source, photoUrl, hasPaneOverride } = applyUrlQueryOverrides()
+  lastPhotoUrl = photoUrl
 
   try {
     renderer = await createFlutedGlassRenderer(
       canvas,
-      () => {
-        const vals = controls.getValues()
-        highlightModeButtons(vals.mode)
-        return vals
-      },
+      () => controls.getValues(),
       interaction,
-      size => fitCanvasToPhoto(frameEl, size),
+      {
+        onAfterFrame: (values, state) => {
+          syncHudMode(values.mode)
+          syncHudSource(activeSourceKind)
+          syncHudOverlay(values.overlay.style)
+          overlayController.sync(values.overlay, values.mode, state, values.glassPane.cornerRadius)
+        },
+      },
     )
-  }
-  catch (error) {
-    fallbackEl.hidden = false
-    fallbackMsg.textContent = error instanceof Error
-      ? error.message
-      : 'WebGPU is unavailable in this browser.'
-    return
-  }
 
-  await loadPhotoUrl(initial.photo)
+    // Preload the active photo first so Webpage mode also has the crisp photo backdrop ready.
+    if (source === 'webpage') {
+      const preloadBlob = await fetchImageBlob(photoUrl)
+      const preloadBitmap = await createImageBitmap(preloadBlob)
+      lastPhotoCredit = findSamplePhotoByUrl(photoUrl)
+      paintPhotoBackdrop(preloadBitmap, [preloadBitmap.width, preloadBitmap.height])
+      preloadBitmap.close()
+    }
 
-  const detachInteraction = attachCanvasInteraction({
-    canvas,
-    dropOverlay,
-    state: interaction,
-    getControls: () => controls.getValues(),
-    getPhotoSize: () => renderer
-      ? renderer.getPhotoSize()
-      : [1080, 1350],
-    onPaneResizeCommit: (width, height) => controls.syncPaneSize(width, height),
-    onImageFile: (file) => {
-      void loadPhotoFile(file)
-    },
-  })
+    await activateSource(source, hasPaneOverride)
+    bootstrapped = true
+    flushHashState()
 
-  uploadBtn.addEventListener('click', () => fileInput.click())
-  fileInput.addEventListener('change', () => {
-    const file = fileInput.files?.[0]
-    if (file)
-      void loadPhotoFile(file)
-    fileInput.value = ''
-  })
-
-  for (const btn of modeButtons) {
-    btn.addEventListener('click', () => {
-      const mode = btn.dataset.mode as GlassMode | undefined
-      if (mode)
-        controls.setMode(mode)
+    attachCanvasInteraction({
+      canvas,
+      dropOverlay,
+      state: interaction,
+      getControls: () => controls.getValues(),
+      isPassthroughMode: () => activeSourceKind === 'dom' || activeSourceKind === 'webpage',
+      onPaneResizeCommit: (width, height) => controls.syncPaneSize(width, height),
+      onInteractionCommit: () => scheduleHashSync(),
+      onMediaFile: file => void loadMediaFile(file),
     })
-  }
 
-  window.addEventListener('beforeunload', () => {
-    detachInteraction()
-    renderer?.dispose()
-    controls.destroy()
-    if (activeObjectUrl)
-      URL.revokeObjectURL(activeObjectUrl)
-  })
+    window.addEventListener('hashchange', () => {
+      void applyLiveHashChange()
+    })
+
+    const resizeObserver = new ResizeObserver(scheduleLayoutUpdate)
+    resizeObserver.observe(document.body)
+    resizeObserver.observe(topbarEl)
+    resizeObserver.observe(hudEl)
+    const dialRoot = controls.getRootElement()
+    const dialMutationObserver = new MutationObserver(scheduleLayoutUpdate)
+    dialMutationObserver.observe(dialRoot, { childList: true, subtree: true, attributes: true })
+    window.addEventListener('resize', scheduleLayoutUpdate)
+    scheduleLayoutUpdate()
+  }
+  catch (err) {
+    const message = err instanceof Error
+      ? err.message
+      : String(err)
+    errorMessage.textContent = `${message}. Please open in Chrome, Edge, or Safari with WebGPU enabled.`
+    errorBanner.hidden = false
+  }
 }
 
 void bootstrap()

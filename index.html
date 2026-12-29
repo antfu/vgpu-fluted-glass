@@ -3,41 +3,142 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Fluted Glass • vgpu + DialKit Playground</title>
+    <title>vgpu-fluted-glass — Interactive WebGPU Fluted Glass Playground</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23111114'/%3E%3Cpath d='M7 6v20M11.5 6v20M16 6v20M20.5 6v20M25 6v20' stroke='%23f4f4f5' stroke-width='2' stroke-linecap='round' opacity='0.88'/%3E%3C/svg%3E" />
   </head>
   <body>
-    <main class="stage">
-      <div id="stage-frame" class="stage-frame">
-        <canvas id="glass-canvas" aria-label="Interactive fluted glass canvas"></canvas>
+    <header id="topbar" class="topbar">
+      <div class="topbar-pill">
+        <span class="topbar-brand">vgpu-fluted-glass</span>
+        <span class="topbar-sep" aria-hidden="true"></span>
+        <a
+          class="topbar-link"
+          href="https://github.com/antfu/vgpu-fluted-glass"
+          target="_blank"
+          rel="noopener noreferrer"
+          title="View source on GitHub"
+        >
+          <svg class="topbar-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z" />
+          </svg>
+          <span>antfu/vgpu-fluted-glass</span>
+        </a>
+        <span class="topbar-sep" aria-hidden="true"></span>
+        <button id="docs-btn" type="button" class="topbar-btn">Docs</button>
       </div>
+      <div id="photo-credit" class="photo-credit"></div>
+    </header>
+
+    <main id="stage" class="stage">
+      <div id="stage-frame" class="stage-frame">
+        <canvas id="photo-backdrop-canvas" class="photo-backdrop-canvas" aria-hidden="true"></canvas>
+        <canvas id="underneath-canvas" class="underneath-canvas" aria-hidden="true"></canvas>
+        <div id="dom-scene-host" class="dom-scene-host"></div>
+        <canvas id="glass-canvas" data-fluted-ignore="true"></canvas>
+        <div id="glass-overlay" class="glass-overlay" data-fluted-ignore="true" hidden></div>
+      </div>
+
+      <div id="drop-overlay" class="drop-overlay" data-fluted-ignore="true" aria-hidden="true">
+        <div class="drop-card">Drop any photo or video to refract through fluted glass</div>
+      </div>
+
+      <div id="error-banner" class="error-banner" data-fluted-ignore="true" hidden>
+        <h2>WebGPU Required</h2>
+        <p id="error-message">Your browser does not expose WebGPU.</p>
+      </div>
+
+      <div id="hud" class="hud">
+        <button id="upload-btn" type="button" class="hud-btn" title="Upload an image or video">
+          Upload
+        </button>
+
+        <div class="hud-seg" role="group" aria-label="Target source">
+          <button type="button" class="hud-seg-btn is-active" data-source="photo">Photo</button>
+          <button type="button" class="hud-seg-btn" data-source="canvas">Canvas</button>
+          <button type="button" class="hud-seg-btn" data-source="dom">DOM</button>
+          <button type="button" class="hud-seg-btn" data-source="webpage">Webpage</button>
+        </div>
+
+        <div class="hud-seg" role="group" aria-label="Glass layout mode">
+          <button type="button" class="hud-seg-btn is-active" data-mode="pane">Pane</button>
+          <button type="button" class="hud-seg-btn" data-mode="split-h">Split H</button>
+          <button type="button" class="hud-seg-btn" data-mode="split-v">Split V</button>
+          <button type="button" class="hud-seg-btn" data-mode="full">Full</button>
+        </div>
+
+        <label class="hud-select-wrap" title="Optical preset">
+          <select id="preset-select" class="hud-select" aria-label="Optical preset"></select>
+        </label>
+
+        <button id="overlay-btn" type="button" class="hud-btn" title="Toggle typography overlay on glass">
+          Overlay
+        </button>
+      </div>
+
+      <input id="file-input" type="file" accept="image/*,video/*" hidden />
     </main>
 
-    <div class="hud" data-dialkit-ignore>
-      <div class="hud-group">
-        <button id="upload-btn" class="hud-btn hud-btn-primary" type="button">Upload Photo</button>
-      </div>
-      <div class="hud-group" role="group" aria-label="Glass interaction mode">
-        <button class="hud-btn" type="button" data-mode="pane">Pane</button>
-        <button class="hud-btn" type="button" data-mode="split-h">Split H</button>
-        <button class="hud-btn" type="button" data-mode="split-v">Split V</button>
-        <button class="hud-btn" type="button" data-mode="full">Full</button>
-      </div>
-      <span class="hud-hint">Drag glass · Drag edges to resize · Drop or paste any photo</span>
-    </div>
+    <!-- Full-viewport portal used in Webpage mode so the fluted glass floats ABOVE DialKit and all UI -->
+    <div id="webpage-glass-portal" class="webpage-glass-portal" data-fluted-ignore="true"></div>
 
-    <input id="photo-input" type="file" accept="image/*" hidden />
+    <div id="docs-modal" class="modal-backdrop" data-fluted-ignore="true" hidden>
+      <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="docs-title">
+        <div class="modal-header">
+          <div>
+            <h2 id="docs-title">vgpu-fluted-glass</h2>
+            <p class="modal-sub">Interactive WebGPU fluted / reeded glass powered by Vercel <code>vgpu</code> + DialKit</p>
+          </div>
+          <button id="docs-close" type="button" class="modal-close" aria-label="Close docs">✕</button>
+        </div>
 
-    <div id="drop-overlay" class="drop-overlay" data-dialkit-ignore>
-      <div class="drop-card">
-        <strong>Drop a photo to refract</strong>
-        <span>PNG, JPEG, WebP, or AVIF — processed locally on your GPU</span>
-      </div>
-    </div>
+        <div class="modal-body">
+          <section class="docs-section">
+            <h3>Interactive Controls</h3>
+            <ul>
+              <li><strong>Drag glass</strong> to move the fluted pane with spring inertia and velocity-driven light tilt.</li>
+              <li><strong>Drag edges / corners</strong> or <strong>scroll wheel</strong> to resize the glass pane.</li>
+              <li><strong>Glass Overlay</strong>: toggle <strong>Overlay</strong> in the bottom bar (or the <em>Overlay</em> folder in DialKit) to silkscreen editable typography on top of the glass.</li>
+              <li><strong>Whole Webpage</strong>: floats the fluted glass sheet above the entire page — drag it freely over the photo, top bar, HUD, and even the DialKit panel itself.</li>
+              <li><strong>Drop / Paste / Upload</strong> any photo or video anywhere on the window (<code>Cmd/Ctrl+V</code> supported).</li>
+            </ul>
+          </section>
 
-    <div id="webgpu-fallback" class="fallback" hidden data-dialkit-ignore>
-      <div class="fallback-card">
-        <h1>WebGPU Required</h1>
-        <p id="fallback-message">This playground uses WebGPU via Vercel vgpu. Open it in Chrome, Edge, or Safari with WebGPU enabled.</p>
+          <section class="docs-section">
+            <h3>Flexible Sources API</h3>
+            <p>Pass any <code>GlassSource</code> (static photo, live <code>&lt;canvas&gt;</code> underneath, interactive DOM-in-Canvas, whole webpage, or <code>&lt;video&gt;</code>) into <code>renderer.setSource()</code>:</p>
+            <pre><code>import {
+  createCanvasSource,
+  createDomSource,
+  createWebpageSource,
+  createImageSourceFromUrl,
+  createVideoSource,
+} from 'vgpu-fluted-glass'
+
+// 1. Target any photo URL or uploaded File
+renderer.setSource(await createImageSourceFromUrl(photoUrl))
+
+// 2. Target a live 2D / WebGL / Three.js &lt;canvas&gt; underneath (60fps)
+renderer.setSource(createCanvasSource(existingCanvas))
+
+// 3. Target an interactive HTML DOM subtree (DOM-in-Canvas)
+renderer.setSource(createDomSource(domElement))
+
+// 4. Target the entire live webpage (ignores [data-fluted-ignore] glass layers)
+renderer.setSource(createWebpageSource(document.body))</code></pre>
+          </section>
+
+          <section class="docs-section">
+            <h3>Presets</h3>
+            <div id="docs-presets" class="docs-preset-grid"></div>
+          </section>
+
+          <section class="docs-section docs-footer">
+            <a href="https://github.com/antfu/vgpu-fluted-glass" target="_blank" rel="noopener noreferrer">GitHub Repository ↗</a>
+            <a href="https://vgpu.sh" target="_blank" rel="noopener noreferrer">Vercel vgpu ↗</a>
+            <a href="https://www.dialkit.dev/" target="_blank" rel="noopener noreferrer">DialKit ↗</a>
+            <a href="https://unsplash.com/license" target="_blank" rel="noopener noreferrer">Unsplash License ↗</a>
+          </section>
+        </div>
       </div>
     </div>
 
