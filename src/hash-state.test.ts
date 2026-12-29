@@ -15,7 +15,7 @@ function createDefaultControlValues(): GlassControlValues {
   const preset = getPresetById(DEFAULT_PRESET_ID)
   return {
     preset: DEFAULT_PRESET_ID,
-    source: 'photo',
+    source: 'webpage',
     photo: SAMPLE_PHOTOS[0]!.url,
     mode: 'pane',
     overlay: { ...DEFAULT_OVERLAY_SETTINGS },
@@ -50,7 +50,7 @@ describe('hash-state serialization and parsing', () => {
     const crystal = getPresetById('crystal-prism')
     const values: GlassControlValues = {
       preset: 'crystal-prism',
-      source: 'webpage',
+      source: 'photo',
       photo: SAMPLE_PHOTOS[4]!.url,
       mode: 'split-h',
       flutes: {
@@ -77,7 +77,7 @@ describe('hash-state serialization and parsing', () => {
         tintStrength: 0.07,
       },
       overlay: {
-        style: 'editorial',
+        style: 'minimal',
         title: 'Autumn\nGlass',
         subtitle: 'Quiet light',
         meta: 'No. 12',
@@ -87,8 +87,9 @@ describe('hash-state serialization and parsing', () => {
         clipToGlass: false,
       },
       glassPane: {
-        width: 0.52,
-        height: 0.44,
+        width: 520,
+        height: 380,
+        thickness: 1.85,
         cornerRadius: 0.06,
         bevel: 0.032,
         shadow: 0.62,
@@ -97,7 +98,6 @@ describe('hash-state serialization and parsing', () => {
     }
     const interaction = createInitialInteractionState()
     interaction.targetPaneCenter = [0.64, 0.42]
-    interaction.targetPaneHalfSize = [0.26, 0.22]
     interaction.targetSplitPos = 0.58
     interaction.targetPhaseOffset = 1.25
 
@@ -105,7 +105,7 @@ describe('hash-state serialization and parsing', () => {
     const parsed = parseHashState(`#${hash}`, SAMPLE_PHOTOS)
 
     expect(parsed.preset).toBe('crystal-prism')
-    expect(parsed.source).toBe('webpage')
+    expect(parsed.source).toBe('photo')
     expect(parsed.photo).toBe(SAMPLE_PHOTOS[4]!.url)
     expect(parsed.mode).toBe('split-h')
     expect(parsed.flutes).toEqual(values.flutes)
@@ -114,7 +114,6 @@ describe('hash-state serialization and parsing', () => {
     expect(parsed.overlay).toEqual(values.overlay)
     expect(parsed.glassPane).toEqual(values.glassPane)
     expect(parsed.paneCenter).toEqual([0.64, 0.42])
-    expect(parsed.paneHalfSize).toEqual([0.26, 0.22])
     expect(parsed.splitPos).toBe(0.58)
     expect(parsed.phaseOffset).toBe(1.25)
   })

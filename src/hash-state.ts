@@ -14,7 +14,7 @@ import { DEFAULT_PANE_CENTER, DEFAULT_PANE_HALF_SIZE, DEFAULT_SPLIT_POS } from '
 import { DEFAULT_PRESET_ID, getPresetById, isPresetId } from './presets'
 
 export const DEFAULT_OVERLAY_SETTINGS: GlassOverlaySettings = {
-  style: 'none',
+  style: 'editorial',
   title: 'Summer Light',
   subtitle: 'Slow days, brighter tomorrows',
   meta: 'No. 08',
@@ -25,8 +25,9 @@ export const DEFAULT_OVERLAY_SETTINGS: GlassOverlaySettings = {
 }
 
 export const DEFAULT_GLASS_PANE_SETTINGS = {
-  width: DEFAULT_PANE_HALF_SIZE[0] * 2,
-  height: DEFAULT_PANE_HALF_SIZE[1] * 2,
+  width: 420,
+  height: 440,
+  thickness: 1.35,
   cornerRadius: 0.025,
   bevel: 0.022,
   shadow: 0.48,
@@ -35,7 +36,15 @@ export const DEFAULT_GLASS_PANE_SETTINGS = {
 
 const VALID_MODES = new Set<GlassMode>(['pane', 'split-h', 'split-v', 'full'])
 const VALID_SOURCES = new Set<SourceKind>(['photo', 'canvas', 'dom', 'webpage'])
-const VALID_PROFILES = new Set<FluteProfile>(['cylinder', 'wave', 'prism', 'convex'])
+const VALID_PROFILES = new Set<FluteProfile>([
+  'cylinder',
+  'wave',
+  'prism',
+  'convex',
+  'hammered',
+  'pyramid',
+  'liquid',
+])
 const VALID_OVERLAYS = new Set<OverlayStyle>([
   'none',
   'editorial',
@@ -175,10 +184,11 @@ function appendPaneParams(
   const pane = values.glassPane
   setNumIfChanged(out, 'paneX', interaction.targetPaneCenter[0], DEFAULT_PANE_CENTER[0], 3)
   setNumIfChanged(out, 'paneY', interaction.targetPaneCenter[1], DEFAULT_PANE_CENTER[1], 3)
-  setNumIfChanged(out, 'paneW', interaction.targetPaneHalfSize[0] * 2, DEFAULT_GLASS_PANE_SETTINGS.width, 3)
-  setNumIfChanged(out, 'paneH', interaction.targetPaneHalfSize[1] * 2, DEFAULT_GLASS_PANE_SETTINGS.height, 3)
+  setNumIfChanged(out, 'paneW', pane.width, DEFAULT_GLASS_PANE_SETTINGS.width, 0)
+  setNumIfChanged(out, 'paneH', pane.height, DEFAULT_GLASS_PANE_SETTINGS.height, 0)
   setNumIfChanged(out, 'split', interaction.targetSplitPos, DEFAULT_SPLIT_POS, 3)
   setNumIfChanged(out, 'phase', interaction.targetPhaseOffset, 0, 3)
+  setNumIfChanged(out, 'thickness', pane.thickness, DEFAULT_GLASS_PANE_SETTINGS.thickness, 2)
   setNumIfChanged(out, 'radius', pane.cornerRadius, DEFAULT_GLASS_PANE_SETTINGS.cornerRadius, 4)
   setNumIfChanged(out, 'bevel', pane.bevel, DEFAULT_GLASS_PANE_SETTINGS.bevel, 4)
   setNumIfChanged(out, 'shadow', pane.shadow, DEFAULT_GLASS_PANE_SETTINGS.shadow, 3)
@@ -199,7 +209,7 @@ export function serializeHashState(
 
   if (values.preset !== DEFAULT_PRESET_ID)
     out.set('preset', values.preset)
-  if (values.source !== 'photo' && values.source !== 'video')
+  if (values.source !== 'webpage' && values.source !== 'video')
     out.set('source', values.source)
 
   const defaultPhotoUrl = samples[0]?.url ?? ''
@@ -323,6 +333,28 @@ function parseOverlayOverrides(params: URLSearchParams): Partial<GlassOverlaySet
     : undefined
 }
 
+function parsePaneSizeOverrides(
+  params: URLSearchParams,
+  glassPane: Partial<GlassControlValues['glassPane']>,
+): Vec2 | undefined {
+  const paneW = parseFinite(params, 'paneW')
+  const paneH = parseFinite(params, 'paneH')
+  if (paneW !== undefined && paneW > 1)
+    glassPane.width = Math.round(paneW)
+  if (paneH !== undefined && paneH > 1)
+    glassPane.height = Math.round(paneH)
+  if ((paneW !== undefined && paneW <= 1) || (paneH !== undefined && paneH <= 1)) {
+    const wFrac = paneW !== undefined && paneW <= 1
+      ? paneW
+      : DEFAULT_PANE_HALF_SIZE[0] * 2
+    const hFrac = paneH !== undefined && paneH <= 1
+      ? paneH
+      : DEFAULT_PANE_HALF_SIZE[1] * 2
+    return [wFrac * 0.5, hFrac * 0.5]
+  }
+  return undefined
+}
+
 function parsePaneOverrides(params: URLSearchParams): Pick<
   ParsedHashState,
   'glassPane' | 'paneCenter' | 'paneHalfSize' | 'splitPos' | 'phaseOffset'
@@ -333,18 +365,9 @@ function parsePaneOverrides(params: URLSearchParams): Pick<
   > = {}
   const glassPane: Partial<GlassControlValues['glassPane']> = {}
 
-  const paneW = parseFinite(params, 'paneW')
-  const paneH = parseFinite(params, 'paneH')
-  if (paneW !== undefined)
-    glassPane.width = paneW
-  if (paneH !== undefined)
-    glassPane.height = paneH
-  if (paneW !== undefined || paneH !== undefined) {
-    result.paneHalfSize = [
-      (paneW ?? DEFAULT_GLASS_PANE_SETTINGS.width) * 0.5,
-      (paneH ?? DEFAULT_GLASS_PANE_SETTINGS.height) * 0.5,
-    ]
-  }
+  const legacyHalf = parsePaneSizeOverrides(params, glassPane)
+  if (legacyHalf)
+    result.paneHalfSize = legacyHalf
 
   const paneX = parseFinite(params, 'paneX')
   const paneY = parseFinite(params, 'paneY')
@@ -362,6 +385,9 @@ function parsePaneOverrides(params: URLSearchParams): Pick<
   if (phase !== undefined)
     result.phaseOffset = phase
 
+  const thickness = parseFinite(params, 'thickness')
+  if (thickness !== undefined)
+    glassPane.thickness = thickness
   const radius = parseFinite(params, 'radius')
   if (radius !== undefined)
     glassPane.cornerRadius = radius

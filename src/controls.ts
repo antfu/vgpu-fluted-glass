@@ -43,8 +43,17 @@ function asGlassMode(value: string): GlassMode {
 }
 
 function asFluteProfile(value: string): FluteProfile {
-  if (value === 'cylinder' || value === 'wave' || value === 'prism' || value === 'convex')
+  if (
+    value === 'cylinder'
+    || value === 'wave'
+    || value === 'prism'
+    || value === 'convex'
+    || value === 'hammered'
+    || value === 'pyramid'
+    || value === 'liquid'
+  ) {
     return value
+  }
   return 'cylinder'
 }
 
@@ -92,7 +101,7 @@ export function createPlaygroundControls(
     },
     source: {
       type: 'select' as const,
-      default: 'photo',
+      default: 'webpage',
       options: [
         { value: 'photo', label: 'Photo (Unsplash / File)' },
         { value: 'canvas', label: 'Live Canvas Underneath' },
@@ -119,7 +128,7 @@ export function createPlaygroundControls(
       _collapsed: true,
       style: {
         type: 'select' as const,
-        default: 'none',
+        default: 'editorial',
         options: [
           { value: 'none', label: 'None' },
           { value: 'editorial', label: 'Editorial Poster' },
@@ -150,6 +159,9 @@ export function createPlaygroundControls(
           { value: 'wave', label: 'Soft Ripple' },
           { value: 'prism', label: 'Sharp Prism' },
           { value: 'convex', label: 'Convex Lens' },
+          { value: 'hammered', label: 'Hammered Cellular' },
+          { value: 'pyramid', label: 'Pyramid Grid' },
+          { value: 'liquid', label: 'Liquid Glass' },
         ],
       },
       angle: { type: 'angle' as const, default: defaultPreset.settings.flutes.angle },
@@ -229,8 +241,9 @@ export function createPlaygroundControls(
     },
     glassPane: {
       _collapsed: true,
-      width: [0.86, 0.16, 0.98, 0.01] as [number, number, number, number],
-      height: [0.56, 0.16, 0.98, 0.01] as [number, number, number, number],
+      thickness: [1.35, 0.2, 3.0, 0.05] as [number, number, number, number],
+      width: [420, 80, 1600, 1] as [number, number, number, number],
+      height: [440, 80, 1200, 1] as [number, number, number, number],
       cornerRadius: [0.025, 0, 0.15, 0.002] as [number, number, number, number],
       bevel: [0.022, 0, 0.08, 0.001] as [number, number, number, number],
       shadow: [0.48, 0, 1, 0.02] as [number, number, number, number],
@@ -303,6 +316,7 @@ export function createPlaygroundControls(
       glassPane: {
         width: raw.glassPane.width,
         height: raw.glassPane.height,
+        thickness: raw.glassPane.thickness,
         cornerRadius: raw.glassPane.cornerRadius,
         bevel: raw.glassPane.bevel,
         shadow: raw.glassPane.shadow,
@@ -440,8 +454,8 @@ export function createPlaygroundControls(
   }, false)
 
   function syncPaneSize(width: number, height: number): void {
-    const roundedW = Math.round(width * 100) / 100
-    const roundedH = Math.round(height * 100) / 100
+    const roundedW = Math.max(80, Math.min(1600, Math.round(width)))
+    const roundedH = Math.max(80, Math.min(1200, Math.round(height)))
     if (roundedW === lastWidth && roundedH === lastHeight)
       return
     suppressSizeCallback = true
@@ -450,6 +464,7 @@ export function createPlaygroundControls(
     dial.setValue('glassPane.width', roundedW)
     dial.setValue('glassPane.height', roundedH)
     suppressSizeCallback = false
+    cached = readNormalized()
   }
 
   function setPhotoValue(url: string): void {

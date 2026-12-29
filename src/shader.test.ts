@@ -49,6 +49,7 @@ function baseShaderParams(width: number, height: number, canvasSize: [number, nu
     splitPos: 0.5,
     cornerRadius: 0.02,
     bevelWidth: 0.02,
+    thickness: 1.35,
     shadowStrength: 0.4,
     fluteWidth: 16,
     fluteAngle: 0,
@@ -192,6 +193,72 @@ describe('fluted-glass WGSL shader (headless vgpu/node)', () => {
         maxChannelDelta = Math.max(maxChannelDelta, Math.abs(small[sIdx]! - large[lIdx]!))
       }
       expect(maxChannelDelta).toBeLessThanOrEqual(4)
+    }
+    finally {
+      gpu.dispose()
+    }
+  })
+
+  it('renders hammered cellular, pyramid grid, and liquid glass profiles on the GPU', async () => {
+    const resolved = await resolveShader({ entry: SHADER_ENTRY, validate: false })
+    const prepared = prepareShader(resolved.wgsl)
+
+    const gpu = await init()
+    try {
+      const w = 128
+      const h = 128
+      const tex = texture(gpu, {
+        kind: '2d',
+        size: [w, h],
+        format: 'rgba8unorm',
+        usage: ['copy_dst', 'texture_binding'],
+      })
+      const pixels = createDiagonalTestPixels(w, h)
+      gpu.gpu.queue.writeTexture({ texture: tex.gpu }, pixels, { bytesPerRow: w * 4 }, [w, h])
+      const photoSampler = sampler(gpu, { magFilter: 'linear', minFilter: 'linear' })
+
+      const renderProfile = async (profileIndex: number): Promise<Uint8Array> => {
+        const out = target(gpu, {
+          size: [w, h],
+          format: 'rgba8unorm',
+        })
+        const fx = effect(gpu, prepared, {
+          set: {
+            photoTex: tex,
+            photoSampler,
+            params: {
+              ...baseShaderParams(w, h, [w, h]),
+              mode: 0,
+              fluteWidth: 18,
+              fluteProfile: profileIndex,
+              refraction: 0.06,
+              curvature: 0.55,
+              specular: 0.35,
+            },
+          },
+        })
+        frame(gpu, f => f.pass(out, fx))
+        const result = await out.color.read({ mipLevel: 0, region: 'all' })
+        fx.dispose()
+        out.color.destroy()
+        return result
+      }
+
+      const [hammered, pyramid, liquid] = await Promise.all([
+        renderProfile(4),
+        renderProfile(5),
+        renderProfile(6),
+      ])
+
+      let diffHP = 0
+      let diffPL = 0
+      for (let i = 0; i < hammered.length; i += 4) {
+        diffHP += Math.abs(hammered[i]! - pyramid[i]!)
+        diffPL += Math.abs(pyramid[i]! - liquid[i]!)
+      }
+      expect(diffHP).toBeGreaterThan(20_000)
+      expect(diffPL).toBeGreaterThan(20_000)
+      tex.destroy()
     }
     finally {
       gpu.dispose()

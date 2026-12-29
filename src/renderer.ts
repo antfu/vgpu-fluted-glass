@@ -45,6 +45,7 @@ function buildUniforms(
     splitPos: interaction.splitPos,
     cornerRadius: controls.glassPane.cornerRadius,
     bevelWidth: controls.glassPane.bevel,
+    thickness: controls.glassPane.thickness,
     shadowStrength: controls.glassPane.shadow,
     fluteWidth: controls.flutes.width,
     fluteAngle: degToRad(controls.flutes.angle),
@@ -136,12 +137,29 @@ export async function createFlutedGlassRenderer(
   let lastFrameMs = startMs
   let disposed = false
 
+  // Cache CSS dimensions via ResizeObserver to avoid forcing layout (getBoundingClientRect) every frame.
+  let cachedCanvasCssSize: Vec2 = [
+    Math.max(1, canvas.clientWidth || sourceSize[0]),
+    Math.max(1, canvas.clientHeight || sourceSize[1]),
+  ]
+  let forceRender = true
+  let lastRenderKey = ''
+
+  const canvasResizeObserver = new ResizeObserver((entries) => {
+    const entry = entries[0]
+    if (!entry)
+      return
+    const w = entry.contentRect.width
+    const h = entry.contentRect.height
+    if (w > 0 && h > 0) {
+      cachedCanvasCssSize = [w, h]
+      forceRender = true
+    }
+  })
+  canvasResizeObserver.observe(canvas)
+
   function getCanvasCssSize(): Vec2 {
-    const rect = canvas.getBoundingClientRect()
-    return [
-      Math.max(1, rect.width || sourceSize[0]),
-      Math.max(1, rect.height || sourceSize[1]),
-    ]
+    return cachedCanvasCssSize
   }
 
   const initialControls = getControls()
@@ -183,22 +201,92 @@ export async function createFlutedGlassRenderer(
     }
   }
 
+  function isInteractionMoving(): boolean {
+    const eps = 1e-4
+    return interaction.isDragging
+      || Math.abs(interaction.paneCenter[0] - interaction.targetPaneCenter[0]) > eps
+      || Math.abs(interaction.paneCenter[1] - interaction.targetPaneCenter[1]) > eps
+      || Math.abs(interaction.paneHalfSize[0] - interaction.targetPaneHalfSize[0]) > eps
+      || Math.abs(interaction.paneHalfSize[1] - interaction.targetPaneHalfSize[1]) > eps
+      || Math.abs(interaction.velocity[0]) > eps
+      || Math.abs(interaction.velocity[1]) > eps
+      || Math.abs(interaction.splitPos - interaction.targetSplitPos) > eps
+      || Math.abs(interaction.phaseOffset - interaction.targetPhaseOffset) > eps
+      || Math.abs(interaction.pointerUv[0] - interaction.targetPointerUv[0]) > eps
+      || Math.abs(interaction.pointerUv[1] - interaction.targetPointerUv[1]) > eps
+  }
+
+  function computeRenderKey(controls: GlassControlValues, cssSize: Vec2, transparentBg: boolean): string {
+    const fl = controls.flutes
+    const op = controls.optics
+    const li = controls.lighting
+    const gp = controls.glassPane
+    const ov = controls.overlay
+    return [
+      controls.mode,
+      transparentBg ? 1 : 0,
+      cssSize[0],
+      cssSize[1],
+      fl.width,
+      fl.profile,
+      fl.angle,
+      fl.refraction,
+      fl.curvature,
+      fl.verticalShift,
+      op.verticalBlur,
+      op.frost,
+      op.dispersion,
+      li.specular,
+      li.shininess,
+      li.grooveShadow,
+      li.lightAngle,
+      li.brightness,
+      li.tint,
+      li.tintStrength,
+      gp.thickness,
+      gp.cornerRadius,
+      gp.bevel,
+      gp.shadow,
+      ov.style,
+      ov.title,
+      ov.subtitle,
+      ov.meta,
+      ov.footer,
+      ov.color,
+      ov.opacity,
+      ov.clipToGlass ? 1 : 0,
+    ].join('|')
+  }
+
   const loop: FrameLoopHandle = frameLoop(gpu, (f) => {
     const now = performance.now()
     const dt = (now - lastFrameMs) / 1000
     lastFrameMs = now
 
+    let uploadedFrame = false
     if (activeSource) {
       const drawable = activeSource.getFrame((now - startMs) / 1000)
-      if (drawable)
+      if (drawable) {
         uploadDrawable(drawable, activeSource.label)
+        uploadedFrame = true
+      }
     }
 
     const controls = getControls()
     const transparentBg = controls.source === 'dom' || controls.source === 'webpage'
-    stepInteractionPhysics(interaction, dt, controls.glassPane.physics)
+    const moving = isInteractionMoving()
+    if (moving)
+      stepInteractionPhysics(interaction, dt, controls.glassPane.physics)
+
+    const cssSize = getCanvasCssSize()
+    const renderKey = computeRenderKey(controls, cssSize, transparentBg)
+    if (!forceRender && !uploadedFrame && !moving && renderKey === lastRenderKey)
+      return
+
+    forceRender = false
+    lastRenderKey = renderKey
     glassEffect.set({
-      params: buildUniforms(controls, interaction, sourceSize, getCanvasCssSize(), transparentBg),
+      params: buildUniforms(controls, interaction, sourceSize, cssSize, transparentBg),
     })
     f.pass(
       {
@@ -221,6 +309,7 @@ export async function createFlutedGlassRenderer(
     const prevSource = activeSource
     activeSource = nextSource
     prevSource?.dispose?.()
+    forceRender = true
 
     const initialDrawable = nextSource.getFrame((performance.now() - startMs) / 1000)
     if (initialDrawable) {
@@ -304,6 +393,7 @@ export async function createFlutedGlassRenderer(
       return
     disposed = true
     loop.stop()
+    canvasResizeObserver.disconnect()
     activeSource?.dispose?.()
     activeSource = null
     glassEffect.dispose()

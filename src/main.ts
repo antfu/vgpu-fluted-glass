@@ -5,7 +5,7 @@ import type { DomGlassSource } from './sources'
 import type { GlassControlValues, GlassMode, OverlayStyle, PresetId, SamplePhoto, SourceKind, Vec2 } from './types'
 import { DEFAULT_PANE_CENTER, DEFAULT_PANE_HALF_SIZE, DEFAULT_SPLIT_POS } from './constants'
 import { createPlaygroundControls } from './controls'
-import { parseHashState, readLocationQueryString, serializeHashState } from './hash-state'
+import { DEFAULT_GLASS_PANE_SETTINGS, parseHashState, readLocationQueryString, serializeHashState } from './hash-state'
 import { attachCanvasInteraction } from './interaction'
 import { createGlassOverlayController } from './overlay'
 import { clampPaneBounds, createInitialInteractionState } from './physics'
@@ -164,12 +164,23 @@ function setCreditHtml(photo: SamplePhoto | null, fallbackLabel?: string): void 
   photoCredit.textContent = fallbackLabel ?? ''
 }
 
+let lastHudMode: GlassMode | null = null
+let lastHudSource: SourceKind | null = null
+let lastHudOverlay: OverlayStyle | null = null
+
 function syncHudMode(mode: GlassMode): void {
+  if (mode === lastHudMode)
+    return
+  lastHudMode = mode
   for (const btn of modeButtons)
     btn.classList.toggle('is-active', btn.dataset.mode === mode)
+  webpageGlassPortal.classList.toggle('is-behind-ui', mode !== 'pane')
 }
 
 function syncHudSource(source: SourceKind): void {
+  if (source === lastHudSource)
+    return
+  lastHudSource = source
   for (const btn of sourceButtons)
     btn.classList.toggle('is-active', btn.dataset.source === source)
 }
@@ -180,6 +191,9 @@ function syncHudPreset(preset: PresetId): void {
 }
 
 function syncHudOverlay(style: OverlayStyle): void {
+  if (style === lastHudOverlay)
+    return
+  lastHudOverlay = style
   overlayBtn.classList.toggle('is-active', style !== 'none')
 }
 
@@ -327,15 +341,8 @@ function transitionPaneForSource(
     return
   }
   if (prevKind !== 'webpage' && nextKind === 'webpage' && !initialPaneOverride) {
-    if (bootstrapped) {
-      mapStagePaneToViewport()
-    }
-    else {
-      interaction.paneCenter = [0.68, 0.50]
-      interaction.targetPaneCenter = [0.68, 0.50]
-      interaction.paneHalfSize = [0.22, 0.25]
-      interaction.targetPaneHalfSize = [0.22, 0.25]
-    }
+    fitStageToSize(activePhotoSize)
+    mapStagePaneToViewport()
   }
 }
 
@@ -419,17 +426,35 @@ function flushHashStateWith(values: GlassControlValues): void {
     : baseUrl)
 }
 
-function resetGlassPosition(): void {
+function getActiveCanvasCssSize(): Vec2 {
   if (activeSourceKind === 'webpage') {
-    interaction.targetPaneCenter = [0.68, 0.50]
-    interaction.targetPaneHalfSize = [0.22, 0.25]
+    return [
+      Math.max(1, window.innerWidth),
+      Math.max(1, window.innerHeight),
+    ]
   }
-  else {
-    interaction.targetPaneCenter = [...DEFAULT_PANE_CENTER]
-    interaction.targetPaneHalfSize = [...DEFAULT_PANE_HALF_SIZE]
+  const rect = stageFrame.getBoundingClientRect()
+  if (rect.width > 0 && rect.height > 0)
+    return [rect.width, rect.height]
+  const cRect = canvas.getBoundingClientRect()
+  return [
+    Math.max(1, cRect.width || window.innerWidth),
+    Math.max(1, cRect.height || window.innerHeight),
+  ]
+}
+
+function applyPanePixelSize(widthPx: number, heightPx: number, immediate = false): void {
+  const [cw, ch] = getActiveCanvasCssSize()
+  const clamped = clampPaneBounds(interaction.targetPaneCenter, [
+    (widthPx / cw) * 0.5,
+    (heightPx / ch) * 0.5,
+  ])
+  interaction.targetPaneCenter = clamped.center
+  interaction.targetPaneHalfSize = clamped.halfSize
+  if (immediate) {
+    interaction.paneCenter = [...clamped.center]
+    interaction.paneHalfSize = [...clamped.halfSize]
   }
-  interaction.targetSplitPos = DEFAULT_SPLIT_POS
-  interaction.targetPhaseOffset = 0
 }
 
 async function triggerExportPng(): Promise<void> {
@@ -445,13 +470,14 @@ async function triggerExportPng(): Promise<void> {
 }
 
 let pendingSync: (() => void) | null = null
+let pendingReset: (() => void) | null = null
 
 const controls = createPlaygroundControls(SAMPLE_PHOTOS, {
   onPhotoChange: url => void loadPhotoUrl(url),
   onSourceChange: kind => void activateSource(kind),
   onPresetChange: preset => syncHudPreset(preset),
-  onPaneSizeChange: (width, height) => {
-    interaction.targetPaneHalfSize = [width * 0.5, height * 0.5]
+  onPaneSizeChange: (widthPx, heightPx) => {
+    applyPanePixelSize(widthPx, heightPx, false)
   },
   onChange: () => pendingSync?.(),
   onAction: (action) => {
@@ -462,11 +488,28 @@ const controls = createPlaygroundControls(SAMPLE_PHOTOS, {
       void triggerExportPng()
     }
     else if (action === 'resetGlass') {
-      resetGlassPosition()
+      pendingReset?.()
       pendingSync?.()
     }
   },
 })
+
+function resetGlassPosition(): void {
+  interaction.paneCenter = [...DEFAULT_PANE_CENTER]
+  interaction.targetPaneCenter = [...DEFAULT_PANE_CENTER]
+  interaction.paneHalfSize = [...DEFAULT_PANE_HALF_SIZE]
+  interaction.targetPaneHalfSize = [...DEFAULT_PANE_HALF_SIZE]
+  if (activeSourceKind === 'webpage') {
+    fitStageToSize(activePhotoSize)
+    mapStagePaneToViewport()
+  }
+  controls.syncPaneSize(DEFAULT_GLASS_PANE_SETTINGS.width, DEFAULT_GLASS_PANE_SETTINGS.height)
+  applyPanePixelSize(DEFAULT_GLASS_PANE_SETTINGS.width, DEFAULT_GLASS_PANE_SETTINGS.height, true)
+  interaction.targetSplitPos = DEFAULT_SPLIT_POS
+  interaction.targetPhaseOffset = 0
+}
+
+pendingReset = resetGlassPosition
 
 function flushHashState(): void {
   flushHashStateWith(controls.getValues())
@@ -493,8 +536,6 @@ function syncInitialFromControls(): void {
   syncHudSource(values.source)
   syncHudPreset(values.preset)
   syncHudOverlay(values.overlay.style)
-  interaction.paneHalfSize = [values.glassPane.width * 0.5, values.glassPane.height * 0.5]
-  interaction.targetPaneHalfSize = [values.glassPane.width * 0.5, values.glassPane.height * 0.5]
 }
 
 function applyParsedInteraction(parsed: ReturnType<typeof parseHashState>): boolean {
@@ -507,6 +548,11 @@ function applyParsedInteraction(parsed: ReturnType<typeof parseHashState>): bool
   if (parsed.paneHalfSize) {
     interaction.paneHalfSize = [...parsed.paneHalfSize]
     interaction.targetPaneHalfSize = [...parsed.paneHalfSize]
+    hasPaneOverride = true
+  }
+  else if (parsed.glassPane?.width !== undefined || parsed.glassPane?.height !== undefined) {
+    const vals = controls.getValues().glassPane
+    applyPanePixelSize(vals.width, vals.height, true)
     hasPaneOverride = true
   }
   if (parsed.splitPos !== undefined) {
@@ -652,8 +698,24 @@ async function bootstrap(): Promise<void> {
     }
 
     await activateSource(source, hasPaneOverride)
+    if (!hasPaneOverride) {
+      const vals = controls.getValues().glassPane
+      applyPanePixelSize(vals.width, vals.height, true)
+    }
+    else {
+      const [cw, ch] = getActiveCanvasCssSize()
+      const parsed = parseHashState(readLocationQueryString(), SAMPLE_PHOTOS)
+      if (parsed.glassPane?.width !== undefined || parsed.glassPane?.height !== undefined) {
+        const vals = controls.getValues().glassPane
+        applyPanePixelSize(vals.width, vals.height, true)
+      }
+      else {
+        controls.syncPaneSize(interaction.paneHalfSize[0] * 2 * cw, interaction.paneHalfSize[1] * 2 * ch)
+      }
+    }
     bootstrapped = true
-    flushHashState()
+    if (readLocationQueryString())
+      flushHashState()
 
     attachCanvasInteraction({
       canvas,
@@ -670,14 +732,23 @@ async function bootstrap(): Promise<void> {
       void applyLiveHashChange()
     })
 
-    const resizeObserver = new ResizeObserver(scheduleLayoutUpdate)
+    const resizeObserver = new ResizeObserver(() => {
+      scheduleLayoutUpdate()
+      if (bootstrapped) {
+        const vals = controls.getValues().glassPane
+        applyPanePixelSize(vals.width, vals.height, true)
+      }
+    })
     resizeObserver.observe(document.body)
     resizeObserver.observe(topbarEl)
     resizeObserver.observe(hudEl)
     const dialRoot = controls.getRootElement()
-    const dialMutationObserver = new MutationObserver(scheduleLayoutUpdate)
-    dialMutationObserver.observe(dialRoot, { childList: true, subtree: true, attributes: true })
-    window.addEventListener('resize', scheduleLayoutUpdate)
+    resizeObserver.observe(dialRoot)
+    window.addEventListener('resize', () => {
+      scheduleLayoutUpdate()
+      const vals = controls.getValues().glassPane
+      applyPanePixelSize(vals.width, vals.height, true)
+    })
     scheduleLayoutUpdate()
   }
   catch (err) {

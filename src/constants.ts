@@ -12,6 +12,9 @@ export const FLUTE_PROFILE_INDEX: Record<FluteProfile, number> = {
   wave: 1,
   prism: 2,
   convex: 3,
+  hammered: 4,
+  pyramid: 5,
+  liquid: 6,
 }
 
 export const DEFAULT_PANE_CENTER: Vec2 = [0.5, 0.66]

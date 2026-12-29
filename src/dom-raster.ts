@@ -25,8 +25,14 @@ export interface DomGlassSource extends GlassSource {
 }
 
 const imageDataUrlCache = new Map<string, string>()
+let cachedStylesSheetCount = -1
+let cachedSameOriginStyles = ''
 
 function collectSameOriginStyles(): string {
+  const sheetCount = document.styleSheets.length
+  if (sheetCount === cachedStylesSheetCount && cachedSameOriginStyles)
+    return cachedSameOriginStyles
+
   const chunks: string[] = []
   for (const sheet of Array.from(document.styleSheets)) {
     try {
@@ -44,7 +50,9 @@ function collectSameOriginStyles(): string {
       // Skip cross-origin stylesheets safely.
     }
   }
-  return chunks.join('\n')
+  cachedStylesSheetCount = sheetCount
+  cachedSameOriginStyles = chunks.join('\n')
+  return cachedSameOriginStyles
 }
 
 function inlineLoadedImage(srcImg: HTMLImageElement, dstImg: HTMLImageElement): void {
@@ -106,28 +114,65 @@ function syncInputElement(src: Element, dst: Element): void {
     syncSelectElement(src, dst)
 }
 
-function syncCanvasElement(src: HTMLCanvasElement, dst: HTMLCanvasElement): void {
-  try {
+interface DirectCanvasBlit {
+  canvas: HTMLCanvasElement
+  left: number
+  top: number
+  width: number
+  height: number
+  radius: number
+}
+
+function collectVisibleCanvasBlits(root: HTMLElement, ignoreSelector?: string): DirectCanvasBlit[] {
+  const rootRect = root === document.body
+    ? { left: 0, top: 0 }
+    : root.getBoundingClientRect()
+  const blits: DirectCanvasBlit[] = []
+  for (const src of Array.from(root.querySelectorAll('canvas'))) {
+    if (ignoreSelector && src.closest(ignoreSelector))
+      continue
+    const computed = window.getComputedStyle(src)
     const rect = src.getBoundingClientRect()
-    const w = Math.max(1, Math.round(rect.width || src.width))
-    const h = Math.max(1, Math.round(rect.height || src.height))
-    const tmp = document.createElement('canvas')
-    tmp.width = Math.min(w, 1200)
-    tmp.height = Math.max(1, Math.round(tmp.width * (h / w)))
-    const tctx = tmp.getContext('2d')
-    if (!tctx)
-      return
-    tctx.drawImage(src, 0, 0, tmp.width, tmp.height)
-    const img = document.createElement('img')
-    img.src = tmp.toDataURL('image/jpeg', 0.88)
-    img.className = dst.className
-    const existingStyle = dst.getAttribute('style') ?? ''
-    img.setAttribute('style', `${existingStyle};width:${w}px;height:${h}px;display:block;`)
-    dst.replaceWith(img)
+    if (
+      computed.display === 'none'
+      || computed.visibility === 'hidden'
+      || Number.parseFloat(computed.opacity) <= 0
+      || rect.width <= 0
+      || rect.height <= 0
+    ) {
+      continue
+    }
+    const radius = Number.parseFloat(computed.borderTopLeftRadius)
+      || Number.parseFloat(window.getComputedStyle(src.parentElement ?? src).borderTopLeftRadius)
+      || 0
+    blits.push({
+      canvas: src,
+      left: rect.left - rootRect.left,
+      top: rect.top - rootRect.top,
+      width: rect.width,
+      height: rect.height,
+      radius,
+    })
   }
-  catch {
-    // Ignore tainted canvases safely.
+  return blits
+}
+
+function drawRoundedCanvasBlit(ctx: CanvasRenderingContext2D, blit: DirectCanvasBlit): void {
+  ctx.save()
+  if (blit.radius > 0.5) {
+    const r = Math.min(blit.radius, blit.width * 0.5, blit.height * 0.5)
+    ctx.beginPath()
+    ctx.roundRect(blit.left, blit.top, blit.width, blit.height, r)
+    ctx.clip()
   }
+  ctx.drawImage(blit.canvas, blit.left, blit.top, blit.width, blit.height)
+  ctx.restore()
+}
+
+function syncCanvasElement(_src: HTMLCanvasElement, dst: HTMLCanvasElement): void {
+  // Visible canvases are composited directly via hardware-accelerated ctx.drawImage()
+  // instead of synchronously JPEG-encoding them into the SVG <foreignObject> XML string.
+  dst.style.visibility = 'hidden'
 }
 
 /**
@@ -262,7 +307,7 @@ export function createDomSource(
   const ctx = canvas.getContext('2d')!
   let dirty = true
   let disposed = false
-  let scheduled = false
+  let debounceTimer: number | null = null
   let pendingRender = false
   let rendering = false
 
@@ -307,24 +352,33 @@ export function createDomSource(
     try {
       const [logicalW, logicalH] = resolveLogicalSize()
       syncCanvasSize(logicalW, logicalH)
+      const canvasBlits = collectVisibleCanvasBlits(element, options.ignoreSelector)
       const docCss = includeDocStyles
         ? collectSameOriginStyles()
         : ''
       const combinedCss = [docCss, options.cssText ?? ''].filter(Boolean).join('\n')
+      // When direct canvas blits are present, keep <foreignObject> background transparent so
+      // the crisp hardware-blitted photo canvas underneath shows cleanly behind UI panels.
+      const foBackground = canvasBlits.length > 0
+        ? 'transparent'
+        : options.backgroundCss
       const dataUrl = buildForeignObjectSvg(
         element,
         logicalW,
         logicalH,
         combinedCss,
         options.ignoreSelector,
-        options.backgroundCss,
+        foBackground,
       )
       const img = await decodeSvgImage(dataUrl)
       if (disposed)
         return
       ctx.save()
       ctx.setTransform(scale, 0, 0, scale, 0, 0)
-      ctx.clearRect(0, 0, logicalW, logicalH)
+      ctx.fillStyle = '#09090b'
+      ctx.fillRect(0, 0, logicalW, logicalH)
+      for (const blit of canvasBlits)
+        drawRoundedCanvasBlit(ctx, blit)
       ctx.drawImage(img, 0, 0, logicalW, logicalH)
       ctx.restore()
       dirty = true
@@ -336,25 +390,30 @@ export function createDomSource(
       rendering = false
       if (pendingRender && !disposed) {
         pendingRender = false
-        void refresh()
+        scheduleRefresh(160)
       }
     }
   }
 
-  function scheduleRefresh(): void {
-    if (disposed || scheduled)
+  function scheduleRefresh(delayMs = 160): void {
+    if (disposed)
       return
-    scheduled = true
-    requestAnimationFrame(() => {
-      scheduled = false
-      void refresh()
-    })
+    // Never stall the main thread with DOM rasterization while actively dragging the glass sheet.
+    if (document.documentElement.classList.contains('is-dragging-glass'))
+      return
+    if (debounceTimer !== null)
+      window.clearTimeout(debounceTimer)
+    debounceTimer = window.setTimeout(() => {
+      debounceTimer = null
+      if (!disposed && !document.documentElement.classList.contains('is-dragging-glass'))
+        void refresh()
+    }, delayMs)
   }
 
   const observer = new MutationObserver((mutations) => {
     const relevant = mutations.some(m => !isIgnoredMutation(m, options.ignoreSelector))
     if (relevant)
-      scheduleRefresh()
+      scheduleRefresh(180)
   })
   observer.observe(element, {
     childList: true,
@@ -366,17 +425,19 @@ export function createDomSource(
   function onDomInteraction(event: Event): void {
     if (options.ignoreSelector && event.target instanceof Element && event.target.closest(options.ignoreSelector))
       return
-    scheduleRefresh()
+    scheduleRefresh(120)
+  }
+
+  function onResize(): void {
+    scheduleRefresh(120)
   }
 
   element.addEventListener('input', onDomInteraction, true)
   element.addEventListener('change', onDomInteraction, true)
-  element.addEventListener('click', onDomInteraction, true)
-  element.addEventListener('pointerup', onDomInteraction, true)
   element.addEventListener('scroll', onDomInteraction, true)
-  window.addEventListener('resize', scheduleRefresh)
+  window.addEventListener('resize', onResize)
 
-  const resizeObserver = new ResizeObserver(scheduleRefresh)
+  const resizeObserver = new ResizeObserver(onResize)
   resizeObserver.observe(element)
 
   void refresh()
@@ -394,14 +455,14 @@ export function createDomSource(
     refresh,
     dispose: () => {
       disposed = true
+      if (debounceTimer !== null)
+        window.clearTimeout(debounceTimer)
       observer.disconnect()
       resizeObserver.disconnect()
       element.removeEventListener('input', onDomInteraction, true)
       element.removeEventListener('change', onDomInteraction, true)
-      element.removeEventListener('click', onDomInteraction, true)
-      element.removeEventListener('pointerup', onDomInteraction, true)
       element.removeEventListener('scroll', onDomInteraction, true)
-      window.removeEventListener('resize', scheduleRefresh)
+      window.removeEventListener('resize', onResize)
     },
   }
 }
@@ -418,6 +479,7 @@ export function createWebpageSource(
     ? `${options.ignoreSelector}, [data-fluted-ignore]`
     : '[data-fluted-ignore]'
   return createDomSource(root, {
+    scale: options.scale ?? 1,
     ...options,
     includeDocumentStyles: true,
     ignoreSelector: ignore,

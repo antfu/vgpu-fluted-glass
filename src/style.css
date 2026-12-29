@@ -309,6 +309,10 @@ body.is-webpage-glass .photo-backdrop-canvas {
   pointer-events: none;
 }
 
+.webpage-glass-portal.is-behind-ui {
+  z-index: 10;
+}
+
 .webpage-glass-portal #glass-canvas {
   position: fixed;
   inset: 0;

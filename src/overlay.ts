@@ -101,6 +101,31 @@ export function createGlassOverlayController(container: HTMLElement): OverlayCon
   container.append(stackEl)
 
   let lastSignature = ''
+  let lastBoxKey = ''
+  let lastStyleKey = ''
+  let cachedParent: HTMLElement | null = null
+  let cachedStageW = 0
+  let cachedStageH = 0
+
+  const parentResizeObserver = new ResizeObserver((entries) => {
+    const entry = entries[0]
+    if (!entry)
+      return
+    cachedStageW = entry.contentRect.width
+    cachedStageH = entry.contentRect.height
+  })
+
+  function ensureParentObserved(parent: HTMLElement | null): void {
+    if (parent === cachedParent)
+      return
+    parentResizeObserver.disconnect()
+    cachedParent = parent
+    if (parent) {
+      cachedStageW = parent.clientWidth
+      cachedStageH = parent.clientHeight
+      parentResizeObserver.observe(parent)
+    }
+  }
 
   function sync(
     overlay: GlassOverlaySettings,
@@ -118,20 +143,36 @@ export function createGlassOverlayController(container: HTMLElement): OverlayCon
       container.hidden = false
 
     const parent = container.parentElement
-    const stageW = parent?.clientWidth ?? 0
-    const stageH = parent?.clientHeight ?? 0
+    ensureParentObserved(parent)
+    const stageW = cachedStageW
+    const stageH = cachedStageH
     if (stageW <= 0 || stageH <= 0)
       return
 
     const box = computeOverlayBox(overlay, mode, interaction, cornerRadius, stageW, stageH)
-    container.style.left = `${box.left.toFixed(1)}px`
-    container.style.top = `${box.top.toFixed(1)}px`
-    container.style.width = `${box.width.toFixed(1)}px`
-    container.style.height = `${box.height.toFixed(1)}px`
-    container.style.borderRadius = `${box.radiusPx.toFixed(1)}px`
-    container.style.color = overlay.color
-    container.style.opacity = String(overlay.opacity)
-    container.dataset.style = overlay.style
+    const leftStr = box.left.toFixed(1)
+    const topStr = box.top.toFixed(1)
+    const widthStr = box.width.toFixed(1)
+    const heightStr = box.height.toFixed(1)
+    const radiusStr = box.radiusPx.toFixed(1)
+    const boxKey = `${leftStr}|${topStr}|${widthStr}|${heightStr}|${radiusStr}`
+    if (boxKey !== lastBoxKey) {
+      lastBoxKey = boxKey
+      container.style.left = '0px'
+      container.style.top = '0px'
+      container.style.transform = `translate3d(${leftStr}px, ${topStr}px, 0)`
+      container.style.width = `${widthStr}px`
+      container.style.height = `${heightStr}px`
+      container.style.borderRadius = `${radiusStr}px`
+    }
+
+    const styleKey = `${overlay.color}|${overlay.opacity}|${overlay.style}`
+    if (styleKey !== lastStyleKey) {
+      lastStyleKey = styleKey
+      container.style.color = overlay.color
+      container.style.opacity = String(overlay.opacity)
+      container.dataset.style = overlay.style
+    }
 
     const sig = `${overlay.style}|${overlay.title}|${overlay.subtitle}|${overlay.meta}|${overlay.footer}`
     if (sig !== lastSignature) {

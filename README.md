@@ -42,9 +42,12 @@ In **Webpage** mode, the WebGPU glass sheet expands to a full-viewport layer abo
 
 ## Optical Presets
 
-| Preset | Profile | Flute Width | Character |
+| Preset | Profile | Width | Character |
 | --- | --- | ---: | --- |
 | **Summer Light** | Reeded Cylinder | 10 px | Crisp vertical pleats, silky light streaks, subtle sunlit sheen |
+| **Hammered Pebble** | Hammered Cellular | 22 px | Voronoi polygonal hammered dimples with pressed-glass shimmer |
+| **Pyramid Checker** | Pyramid Grid | 24 px | 4-facet square diamond pyramids with crisp X-ridges |
+| **Liquid Glass** | Liquid Glass | 20 px | Apple-style clear cushioned lens with curved perimeter meniscus & Fresnel rim arcs |
 | **Frosted Reed** | Reeded Cylinder | 12 px | Soft architectural privacy glass with hazy diffusion and cool tint |
 | **Crystal Prism** | Sharp Prism | 18 px | Bold faceted prism ridges with vivid chromatic dispersion |
 | **Silk Ripple** | Soft Ripple | 24 px | Smooth organic sinusoidal wave glass angled at 12° |
@@ -89,12 +92,12 @@ renderer.setSource(createVideoSource(videoElement))
 
 Every control, preset override, overlay setting, and glass pane position automatically reflects in the URL hash (`#...`) so any tuned look can be bookmarked or shared directly (legacy `?` query parameters are also accepted on load):
 
-- `#preset=summer-light|frosted-reed|crystal-prism|silk-ripple|macro-lens|diagonal-pleats`
+- `#preset=summer-light|hammered-pebble|pyramid-checker|liquid-glass|frosted-reed|crystal-prism|silk-ripple|macro-lens|diagonal-pleats`
 - `#mode=pane|split-h|split-v|full` & `#source=photo|canvas|dom|webpage`
-- `#photo=pale-sakura|rose-tide|eustoma-study|optical-stripes|liquid-pastel|ultraviolet-wave`
+- `#photo=pale-sakura|morning-curtain|rose-plaster|elderflower-jar|meadow-bokeh|morning-steam`
 - **Flutes / Optics / Lighting**: `#width=10&profile=cylinder&angle=0&refraction=0.084&curvature=0.5&vshift=0.004&blur=0.031&frost=0.0012&dispersion=0.16&specular=0.06&shininess=53&groove=0.28&lightAngle=323&brightness=0.87&tint=%23f2fcff&tintStrength=0.03`
 - **Overlay**: `#overlay=editorial&title=Summer%0ALight&subtitle=...&meta=...&footer=...&overlayColor=%23ffffff&overlayOpacity=0.94&clip=1`
-- **Glass Pane & Position**: `#paneX=0.68&paneY=0.5&paneW=0.44&paneH=0.5&split=0.46&phase=0&radius=0.04&bevel=0.02&shadow=0.48&physics=1`
+- **Glass Pane & Position**: `#paneX=0.68&paneY=0.5&paneW=420&paneH=440&split=0.46&phase=0&thickness=1.35&radius=0.025&bevel=0.022&shadow=0.48&physics=1`
 - `#docs=1` (opens the in-app docs & API modal)
 
 ## Local Development
@@ -125,12 +128,12 @@ Runs:
 - **WebGPU runtime & modular WGSL**: [Vercel `vgpu`](https://vgpu.sh) ([vercel-labs/vgpu](https://github.com/vercel-labs/vgpu))
 - **Live playground controls**: [DialKit](https://www.dialkit.dev/) ([joshpuckett/dialkit](https://github.com/joshpuckett/dialkit))
 - **Sample photography** (free under the [Unsplash License](https://unsplash.com/license)):
-  - [Pale Sakura](https://unsplash.com/photos/iru3lemAGKU) · Zane Lee
-  - [Rose Tide](https://unsplash.com/photos/ceITO2rlDgc) · Silas Baisch
-  - [Eustoma Study](https://unsplash.com/photos/MlqQqXd6vKs) · Earl Wilcox
-  - [Optical Stripes](https://unsplash.com/photos/tHHoR5oJyY4) · Liane
-  - [Liquid Pastel](https://unsplash.com/photos/Hu6kULsI5dM) · Pawel Czerwinski
-  - [Ultraviolet Wave](https://unsplash.com/photos/dQDDMWgvotg) · Milad Fakurian
+  - [Pale Sakura](https://unsplash.com/photos/selective-focus-photography-of-blooming-pink-flower-iru3lemAGKU) · Zane Lee
+  - [Morning Curtain](https://unsplash.com/photos/beige-curtain-yFUB1riRdA8) · Kelly Sikkema
+  - [Rose Plaster](https://unsplash.com/photos/grey-brick-roof-beside-beige-wall-n6i81XdZAO4) · Annie Spratt
+  - [Elderflower Jar](https://unsplash.com/photos/a-person-sprinkling-flowers-into-a-jar-of-water-M2ooPEqSE-k) · Svitlana
+  - [Meadow Bokeh](https://unsplash.com/photos/a-close-up-of-a-plant-with-a-blurry-background-FeJvPoDiQsw) · Liana S
+  - [Morning Steam](https://unsplash.com/photos/black-ceramic-teacup-on-table-_S6eV1Uz5A8) · Ioann-Mark Kuznietsov
 
 ## License
 

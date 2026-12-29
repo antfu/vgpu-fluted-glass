@@ -1,6 +1,6 @@
 export type GlassMode = 'pane' | 'split-h' | 'split-v' | 'full'
 
-export type FluteProfile = 'cylinder' | 'wave' | 'prism' | 'convex'
+export type FluteProfile = 'cylinder' | 'wave' | 'prism' | 'convex' | 'hammered' | 'pyramid' | 'liquid'
 
 export type SourceKind = 'photo' | 'canvas' | 'dom' | 'webpage' | 'video'
 
@@ -8,6 +8,9 @@ export type OverlayStyle = 'none' | 'editorial' | 'minimal' | 'badge'
 
 export type PresetId
   = | 'summer-light'
+    | 'hammered-pebble'
+    | 'pyramid-checker'
+    | 'liquid-glass'
     | 'frosted-reed'
     | 'crystal-prism'
     | 'silk-ripple'
@@ -127,6 +130,7 @@ export interface GlassControlValues extends GlassOpticalSettings {
   glassPane: {
     width: number
     height: number
+    thickness: number
     cornerRadius: number
     bevel: number
     shadow: number
@@ -147,6 +151,7 @@ export interface GlassUniformParams extends Record<string, unknown> {
   splitPos: number
   cornerRadius: number
   bevelWidth: number
+  thickness: number
   shadowStrength: number
   fluteWidth: number
   fluteAngle: number

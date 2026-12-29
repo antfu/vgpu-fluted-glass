@@ -227,10 +227,10 @@ export function attachCanvasInteraction(bindings: InteractionBindings): () => vo
     setDraggingUserSelect(false)
 
     if (wasResize) {
-      onPaneResizeCommit(
-        Number((state.targetPaneHalfSize[0] * 2).toFixed(2)),
-        Number((state.targetPaneHalfSize[1] * 2).toFixed(2)),
-      )
+      const rect = canvas.getBoundingClientRect()
+      const pxW = Math.round(state.targetPaneHalfSize[0] * 2 * Math.max(1, rect.width))
+      const pxH = Math.round(state.targetPaneHalfSize[1] * 2 * Math.max(1, rect.height))
+      onPaneResizeCommit(pxW, pxH)
     }
 
     onInteractionCommit?.()
@@ -254,6 +254,11 @@ export function attachCanvasInteraction(bindings: InteractionBindings): () => vo
     ])
     state.targetPaneCenter = clamped.center
     state.targetPaneHalfSize = clamped.halfSize
+    const rect = canvas.getBoundingClientRect()
+    onPaneResizeCommit(
+      Math.round(clamped.halfSize[0] * 2 * Math.max(1, rect.width)),
+      Math.round(clamped.halfSize[1] * 2 * Math.max(1, rect.height)),
+    )
     onInteractionCommit?.()
   }
 
