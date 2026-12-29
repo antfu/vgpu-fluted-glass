@@ -1,11 +1,12 @@
 {
   "name": "vgpu-fluted-glass",
   "type": "module",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "packageManager": "pnpm@12.31.0",
-  "description": "Interactive draggable fluted / reeded glass WebGPU refraction playground built with Vercel vgpu and DialKit",
+  "description": "Interactive WebGPU fluted, hammered, pyramid, and Apple-style liquid glass refraction playground built with Vercel vgpu and DialKit",
   "author": "Anthony Fu <anthonyfu117@hotmail.com>",
   "license": "MIT",
+  "funding": "https://github.com/sponsors/antfu",
   "homepage": "https://github.com/antfu/vgpu-fluted-glass#readme",
   "repository": {
     "type": "git",
@@ -19,6 +20,8 @@
     "shader",
     "fluted-glass",
     "reeded-glass",
+    "liquid-glass",
+    "hammered-glass",
     "refraction",
     "dialkit",
     "playground"
@@ -32,23 +35,35 @@
     "knip": "knip",
     "shader:check": "vgpu check src/shaders/fluted-glass.wgsl --require-validation",
     "test": "vitest",
-    "ci": "pnpm run lint && pnpm run typecheck && pnpm run knip && pnpm run shader:check && pnpm run build && pnpm run test --run"
+    "release": "bumpp",
+    "ci": "pnpm run lint && pnpm run typecheck && pnpm run knip && pnpm run shader:check && pnpm run build && pnpm run test --run",
+    "prepare": "git config core.hooksPath .githooks && simple-git-hooks"
   },
   "dependencies": {
     "dialkit": "catalog:prod",
     "vgpu": "catalog:prod"
   },
   "devDependencies": {
-    "@antfu/eslint-config": "catalog:dev",
+    "@antfu/eslint-config": "catalog:cli",
     "@types/node": "catalog:types",
-    "@vgpu/wgsl": "catalog:dev",
+    "@vgpu/wgsl": "catalog:cli",
     "@webgpu/types": "catalog:types",
-    "eslint": "catalog:dev",
-    "eslint-plugin-slop": "catalog:dev",
-    "eslint-plugin-sonarjs": "catalog:dev",
-    "knip": "catalog:dev",
-    "typescript": "catalog:dev",
-    "vite": "catalog:dev",
+    "bumpp": "catalog:cli",
+    "eslint": "catalog:cli",
+    "eslint-plugin-slop": "catalog:cli",
+    "eslint-plugin-sonarjs": "catalog:cli",
+    "knip": "catalog:cli",
+    "nano-staged": "catalog:cli",
+    "simple-git-hooks": "catalog:cli",
+    "taze": "catalog:cli",
+    "typescript": "catalog:cli",
+    "vite": "catalog:cli",
     "vitest": "catalog:testing"
+  },
+  "simple-git-hooks": {
+    "pre-commit": "pnpm i --frozen-lockfile --ignore-scripts --offline && pnpm run ci && pnpx nano-staged"
+  },
+  "nano-staged": {
+    "*.{js,ts,tsx,json,css,md,yaml,vue}": "eslint --fix --no-warn-ignored"
   }
 }

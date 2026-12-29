@@ -53,10 +53,10 @@
         </button>
 
         <div class="hud-seg" role="group" aria-label="Target source">
-          <button type="button" class="hud-seg-btn is-active" data-source="photo">Photo</button>
+          <button type="button" class="hud-seg-btn" data-source="photo">Photo</button>
           <button type="button" class="hud-seg-btn" data-source="canvas">Canvas</button>
           <button type="button" class="hud-seg-btn" data-source="dom">DOM</button>
-          <button type="button" class="hud-seg-btn" data-source="webpage">Webpage</button>
+          <button type="button" class="hud-seg-btn is-active" data-source="webpage">Webpage</button>
         </div>
 
         <div class="hud-seg" role="group" aria-label="Glass layout mode">
@@ -70,7 +70,7 @@
           <select id="preset-select" class="hud-select" aria-label="Optical preset"></select>
         </label>
 
-        <button id="overlay-btn" type="button" class="hud-btn" title="Toggle typography overlay on glass">
+        <button id="overlay-btn" type="button" class="hud-btn is-active" title="Toggle typography overlay on glass">
           Overlay
         </button>
       </div>
@@ -93,13 +93,13 @@
 
         <div class="modal-body">
           <section class="docs-section">
-            <h3>Interactive Controls</h3>
+            <h3>Interactive Controls &amp; Glass Styles</h3>
             <ul>
-              <li><strong>Drag glass</strong> to move the fluted pane with spring inertia and velocity-driven light tilt.</li>
-              <li><strong>Drag edges / corners</strong> or <strong>scroll wheel</strong> to resize the glass pane.</li>
-              <li><strong>Glass Overlay</strong>: toggle <strong>Overlay</strong> in the bottom bar (or the <em>Overlay</em> folder in DialKit) to silkscreen editable typography on top of the glass.</li>
-              <li><strong>Whole Webpage</strong>: floats the fluted glass sheet above the entire page — drag it freely over the photo, top bar, HUD, and even the DialKit panel itself.</li>
-              <li><strong>Drop / Paste / Upload</strong> any photo or video anywhere on the window (<code>Cmd/Ctrl+V</code> supported).</li>
+              <li><strong>7 Optical Profiles</strong>: Reeded Cylinder, Soft Ripple, Sharp Prism, Convex Lens, <strong>Hammered Cellular</strong> (Voronoi dimples), <strong>Pyramid Grid</strong> (4-facet checker diamond), and <strong>Apple-style Liquid Glass</strong> (C1 convex squircle Snell refraction).</li>
+              <li><strong>Physical Controls</strong>: drag glass with spring inertia, resize via edges/corners/wheel or pixel <code>Width</code>/<code>Height</code>, and tune physical <code>Thickness</code>, flute width (px), bevel, dispersion, and lighting in DialKit.</li>
+              <li><strong>Responsive Overlay</strong>: silkscreen editable typography on top of the glass that scales smoothly to any pane size via CSS container queries.</li>
+              <li><strong>Whole Webpage</strong>: floats the glass sheet above the entire page (including DialKit) in Pane mode, and layers panels cleanly over the glass in Split / Full modes.</li>
+              <li><strong>Shareable URL Hash</strong>: every option and glass position reflects live in <code>#...</code>; drop, paste (<code>Cmd/Ctrl+V</code>), or upload any photo or video.</li>
             </ul>
           </section>
 
